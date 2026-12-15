@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { logActivity } from "@/lib/activity";
-import { getSessionFromCookies } from "@/lib/auth";
+import { canWriteRecords, getSessionFromCookies } from "@/lib/auth";
 import { initDb } from "@/lib/db";
 import {
   RECORD_STATUSES,
   RECORD_TYPES,
+  type ManagerOption,
   type RecordItem,
   type RecordStats,
   type RecordStatus,
@@ -24,12 +25,15 @@ interface RecordPacket extends RowDataPacket, RecordItem {}
 interface CountPacket extends RowDataPacket {
   total: number;
 }
+interface ManagerPacket extends RowDataPacket, ManagerOption {}
 interface SummaryPacket extends RowDataPacket {
   total: number;
   active_count: number;
   onboarding_count: number;
   on_leave_count: number;
   inactive_count: number;
+  trashed_count: number;
+  unassigned_manager_count: number;
   departments_count: number;
   recent_count: number;
 }
@@ -47,19 +51,41 @@ interface TypeGroupPacket extends RowDataPacket {
 }
 
 const SORT_COLUMN_MAP: Record<string, string> = {
-  id: "id",
-  full_name: "full_name",
-  email: "email",
-  department: "department",
-  role: "role",
-  record_type: "record_type",
-  status: "status",
-  created_at: "created_at",
-  updated_at: "updated_at",
+  id: "r.id",
+  employee_code: "r.employee_code",
+  full_name: "r.full_name",
+  email: "r.email",
+  department: "r.department",
+  role: "r.role",
+  record_type: "r.record_type",
+  status: "r.status",
+  created_at: "r.created_at",
+  updated_at: "r.updated_at",
 };
 
-const RECORD_SELECT_SQL =
-  "SELECT id, full_name, email, department, role, record_type, status, phone, location, notes, created_at, updated_at FROM records";
+const RECORD_SELECT_SQL = `
+  SELECT
+    r.id,
+    r.employee_code,
+    r.full_name,
+    r.email,
+    r.department,
+    r.role,
+    r.record_type,
+    r.status,
+    r.phone,
+    r.location,
+    r.manager_id,
+    m.full_name AS manager_name,
+    r.start_date,
+    r.skills,
+    r.notes,
+    r.deleted_at,
+    r.created_at,
+    r.updated_at
+  FROM records r
+  LEFT JOIN records m ON r.manager_id = m.id AND m.deleted_at IS NULL
+`;
 
 export async function GET(request: Request) {
   try {
@@ -73,6 +99,8 @@ export async function GET(request: Request) {
     const department = (searchParams.get("department") ?? "").trim();
     const statusParam = searchParams.get("status");
     const typeParam = searchParams.get("record_type");
+    const trashed = searchParams.get("trashed") === "true";
+    const unassignedManager = searchParams.get("unassignedManager") === "true";
     const sortByParam = searchParams.get("sortBy") ?? "id";
     const sortDirParam =
       (searchParams.get("sortDir") ?? "desc").toLowerCase() === "asc"
@@ -89,33 +117,35 @@ export async function GET(request: Request) {
       ? Math.min(200, Math.floor(limitRaw))
       : 25;
 
-    const whereClauses: string[] = [];
+    const whereClauses: string[] = [
+      trashed ? "r.deleted_at IS NOT NULL" : "r.deleted_at IS NULL",
+    ];
     const params: (string | number)[] = [];
 
     if (search) {
       const like = `%${search}%`;
       if (/^\d+$/.test(search)) {
         whereClauses.push(
-          "(id = ? OR full_name LIKE ? OR email LIKE ? OR department LIKE ? OR role LIKE ? OR COALESCE(location, '') LIKE ?)"
+          "(r.id = ? OR r.full_name LIKE ? OR r.email LIKE ? OR r.department LIKE ? OR r.role LIKE ? OR COALESCE(r.employee_code, '') LIKE ? OR COALESCE(r.skills, '') LIKE ? OR COALESCE(r.location, '') LIKE ?)"
         );
-        params.push(Number(search), like, like, like, like, like);
+        params.push(Number(search), like, like, like, like, like, like, like);
       } else {
         whereClauses.push(
-          "(full_name LIKE ? OR email LIKE ? OR department LIKE ? OR role LIKE ? OR COALESCE(location, '') LIKE ?)"
+          "(r.full_name LIKE ? OR r.email LIKE ? OR r.department LIKE ? OR r.role LIKE ? OR COALESCE(r.employee_code, '') LIKE ? OR COALESCE(r.skills, '') LIKE ? OR COALESCE(r.location, '') LIKE ?)"
         );
-        params.push(like, like, like, like, like);
+        params.push(like, like, like, like, like, like, like);
       }
     }
 
     if (department) {
-      whereClauses.push("department = ?");
+      whereClauses.push("r.department = ?");
       params.push(department);
     }
 
     if (statusParam) {
       const normalizedStatus = normalizeRecordStatus(statusParam);
       if (normalizedStatus) {
-        whereClauses.push("status = ?");
+        whereClauses.push("r.status = ?");
         params.push(normalizedStatus);
       }
     }
@@ -123,20 +153,23 @@ export async function GET(request: Request) {
     if (typeParam) {
       const normalizedType = normalizeRecordType(typeParam);
       if (normalizedType) {
-        whereClauses.push("record_type = ?");
+        whereClauses.push("r.record_type = ?");
         params.push(normalizedType);
       }
     }
 
-    const whereSql =
-      whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
-    const sortColumn = SORT_COLUMN_MAP[sortByParam] ?? "id";
-    const orderSql = `ORDER BY ${sortColumn} ${sortDirParam}, id DESC`;
+    if (unassignedManager && !trashed) {
+      whereClauses.push("r.manager_id IS NULL");
+    }
+
+    const whereSql = `WHERE ${whereClauses.join(" AND ")}`;
+    const sortColumn = SORT_COLUMN_MAP[sortByParam] ?? "r.id";
+    const orderSql = `ORDER BY ${sortColumn} ${sortDirParam}, r.id DESC`;
 
     const pool = await initDb();
 
     const [countRows] = await pool.query<CountPacket[]>(
-      `SELECT COUNT(*) AS total FROM records ${whereSql}`,
+      `SELECT COUNT(*) AS total FROM records r ${whereSql}`,
       params
     );
     const total = Number(countRows[0]?.total ?? 0);
@@ -149,31 +182,47 @@ export async function GET(request: Request) {
       [...params, limit, offset]
     );
 
+    const [managerRows] = await pool.query<ManagerPacket[]>(
+      `SELECT id, full_name, role, department
+       FROM records
+       WHERE deleted_at IS NULL
+       ORDER BY full_name ASC`
+    );
+
     const [summaryRows] = await pool.query<SummaryPacket[]>(
       `SELECT
-        COUNT(*) AS total,
-        SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) AS active_count,
-        SUM(CASE WHEN status = 'Onboarding' THEN 1 ELSE 0 END) AS onboarding_count,
-        SUM(CASE WHEN status = 'On Leave' THEN 1 ELSE 0 END) AS on_leave_count,
-        SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) AS inactive_count,
-        COUNT(DISTINCT department) AS departments_count,
-        SUM(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS recent_count
+        SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) AS total,
+        SUM(CASE WHEN deleted_at IS NULL AND status = 'Active' THEN 1 ELSE 0 END) AS active_count,
+        SUM(CASE WHEN deleted_at IS NULL AND status = 'Onboarding' THEN 1 ELSE 0 END) AS onboarding_count,
+        SUM(CASE WHEN deleted_at IS NULL AND status = 'On Leave' THEN 1 ELSE 0 END) AS on_leave_count,
+        SUM(CASE WHEN deleted_at IS NULL AND status = 'Inactive' THEN 1 ELSE 0 END) AS inactive_count,
+        SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS trashed_count,
+        SUM(CASE WHEN deleted_at IS NULL AND manager_id IS NULL THEN 1 ELSE 0 END) AS unassigned_manager_count,
+        COUNT(DISTINCT CASE WHEN deleted_at IS NULL THEN department ELSE NULL END) AS departments_count,
+        SUM(CASE WHEN deleted_at IS NULL AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS recent_count
        FROM records`
     );
 
     const [deptRows] = await pool.query<DeptGroupPacket[]>(
       `SELECT department, COUNT(*) AS count
        FROM records
+       WHERE deleted_at IS NULL
        GROUP BY department
        ORDER BY count DESC, department ASC`
     );
 
     const [statusRows] = await pool.query<StatusGroupPacket[]>(
-      `SELECT status, COUNT(*) AS count FROM records GROUP BY status`
+      `SELECT status, COUNT(*) AS count
+       FROM records
+       WHERE deleted_at IS NULL
+       GROUP BY status`
     );
 
     const [typeRows] = await pool.query<TypeGroupPacket[]>(
-      `SELECT record_type, COUNT(*) AS count FROM records GROUP BY record_type`
+      `SELECT record_type, COUNT(*) AS count
+       FROM records
+       WHERE deleted_at IS NULL
+       GROUP BY record_type`
     );
 
     const summary = summaryRows[0];
@@ -190,6 +239,8 @@ export async function GET(request: Request) {
       onboarding: Number(summary?.onboarding_count ?? 0),
       onLeave: Number(summary?.on_leave_count ?? 0),
       inactive: Number(summary?.inactive_count ?? 0),
+      trashedCount: Number(summary?.trashed_count ?? 0),
+      unassignedManagerCount: Number(summary?.unassigned_manager_count ?? 0),
       departmentsCount: Number(summary?.departments_count ?? 0),
       recentCount: Number(summary?.recent_count ?? 0),
       byDepartment: deptRows.map((row) => ({
@@ -219,6 +270,7 @@ export async function GET(request: Request) {
         totalPages,
       },
       departments,
+      managers: managerRows,
       stats,
     });
   } catch (error) {
@@ -236,6 +288,12 @@ export async function POST(request: Request) {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (!canWriteRecords(session.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Viewer role has read-only directory access." },
+        { status: 403 }
+      );
+    }
 
     const parsed = await parseJsonBody(request);
     if (parsed.error) {
@@ -251,11 +309,37 @@ export async function POST(request: Request) {
     }
 
     const pool = await initDb();
+
+    const [dupRows] = await pool.query<CountPacket[]>(
+      "SELECT COUNT(*) AS total FROM records WHERE LOWER(email) = ? AND deleted_at IS NULL",
+      [data.email.toLowerCase()]
+    );
+    if (Number(dupRows[0]?.total ?? 0) > 0) {
+      return NextResponse.json(
+        { error: `An active record with email ${data.email} already exists.` },
+        { status: 409 }
+      );
+    }
+
+    if (data.manager_id) {
+      const [mgrRows] = await pool.query<CountPacket[]>(
+        "SELECT COUNT(*) AS total FROM records WHERE id = ? AND deleted_at IS NULL",
+        [data.manager_id]
+      );
+      if (Number(mgrRows[0]?.total ?? 0) === 0) {
+        return NextResponse.json(
+          { error: "Selected manager record was not found." },
+          { status: 400 }
+        );
+      }
+    }
+
     const [result] = await pool.query<ResultSetHeader>(
       `INSERT INTO records
-        (full_name, email, department, role, record_type, status, phone, location, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (employee_code, full_name, email, department, role, record_type, status, phone, location, manager_id, start_date, skills, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        data.employee_code ?? null,
         data.full_name,
         data.email,
         data.department,
@@ -264,12 +348,23 @@ export async function POST(request: Request) {
         data.status,
         data.phone,
         data.location,
+        data.manager_id ?? null,
+        data.start_date ?? null,
+        data.skills ?? null,
         data.notes,
       ]
     );
 
+    if (!data.employee_code) {
+      const autoCode = `ZLV-${String(result.insertId).padStart(4, "0")}`;
+      await pool.query("UPDATE records SET employee_code = ? WHERE id = ?", [
+        autoCode,
+        result.insertId,
+      ]);
+    }
+
     const [rows] = await pool.query<RecordPacket[]>(
-      `${RECORD_SELECT_SQL} WHERE id = ? LIMIT 1`,
+      `${RECORD_SELECT_SQL} WHERE r.id = ? LIMIT 1`,
       [result.insertId]
     );
 

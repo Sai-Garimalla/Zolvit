@@ -60,7 +60,7 @@ export async function POST(request: Request) {
 
     const pool = await initDb();
     const [rows] = await pool.query<UserPacket[]>(
-      "SELECT id, username, password FROM users WHERE username = ? LIMIT 1",
+      "SELECT id, username, password, role, is_active FROM users WHERE username = ? LIMIT 1",
       [username]
     );
 
@@ -73,17 +73,30 @@ export async function POST(request: Request) {
       );
     }
 
+    if (user.is_active === 0 || user.is_active === false) {
+      return NextResponse.json(
+        { error: "This account has been deactivated by an administrator." },
+        { status: 403 }
+      );
+    }
+
+    const userRole =
+      user.role === "admin" || user.role === "manager" || user.role === "viewer"
+        ? user.role
+        : "manager";
+
     clearLoginAttempts(clientKey);
     await logActivity(pool, {
       actor: user.username,
       action: "AUTH_LOGIN",
       entityType: "auth",
       entityId: user.id,
-      summary: `Signed in to workspace`,
+      summary: `Signed in to workspace (${userRole})`,
     });
     return createAuthResponse({
       id: user.id,
       username: user.username,
+      role: userRole,
     });
   } catch (error) {
     logSanitizedError("POST /api/auth/login", error);

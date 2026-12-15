@@ -1,10 +1,17 @@
-import type { RecordInput, RecordStatus, RecordType } from "./types";
-import { RECORD_STATUSES, RECORD_TYPES } from "./types";
+import type {
+  RecordInput,
+  RecordStatus,
+  RecordType,
+  UserRole,
+} from "./types";
+import { RECORD_STATUSES, RECORD_TYPES, USER_ROLES } from "./types";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 const STATUS_SET = new Set<string>(RECORD_STATUSES);
 const TYPE_SET = new Set<string>(RECORD_TYPES);
+const ROLE_SET = new Set<string>(USER_ROLES);
 
 export function normalizeRecordStatus(value: unknown): RecordStatus | null {
   if (typeof value !== "string") return null;
@@ -18,6 +25,12 @@ export function normalizeRecordType(value: unknown): RecordType | null {
   return TYPE_SET.has(trimmed) ? (trimmed as RecordType) : null;
 }
 
+export function normalizeUserRole(value: unknown): UserRole | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return ROLE_SET.has(trimmed) ? (trimmed as UserRole) : null;
+}
+
 export function validateRecordInput(body: unknown): {
   data?: RecordInput;
   error?: string;
@@ -28,7 +41,7 @@ export function validateRecordInput(body: unknown): {
 
   const raw = body as Record<string, unknown>;
   const full_name = typeof raw.full_name === "string" ? raw.full_name.trim() : "";
-  const email = typeof raw.email === "string" ? raw.email.trim() : "";
+  const email = typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "";
   const department = typeof raw.department === "string" ? raw.department.trim() : "";
   const role = typeof raw.role === "string" ? raw.role.trim() : "";
 
@@ -41,9 +54,22 @@ export function validateRecordInput(body: unknown): {
       ? "Active"
       : normalizeRecordStatus(raw.status);
 
+  const employeeCodeRaw =
+    typeof raw.employee_code === "string" ? raw.employee_code.trim().toUpperCase() : "";
   const phoneRaw = typeof raw.phone === "string" ? raw.phone.trim() : "";
   const locationRaw = typeof raw.location === "string" ? raw.location.trim() : "";
+  const startDateRaw = typeof raw.start_date === "string" ? raw.start_date.trim() : "";
+  const skillsRaw = typeof raw.skills === "string" ? raw.skills.trim() : "";
   const notesRaw = typeof raw.notes === "string" ? raw.notes.trim() : "";
+
+  let manager_id: number | null = null;
+  if (raw.manager_id !== undefined && raw.manager_id !== null && raw.manager_id !== "") {
+    const parsedManager = Number(raw.manager_id);
+    if (!Number.isSafeInteger(parsedManager) || parsedManager <= 0) {
+      return { error: "Manager ID must be a valid positive record ID." };
+    }
+    manager_id = parsedManager;
+  }
 
   if (!full_name || !email || !department || !role) {
     return {
@@ -73,18 +99,36 @@ export function validateRecordInput(body: unknown): {
       error: `Status must be one of: ${RECORD_STATUSES.join(", ")}.`,
     };
   }
+  if (employeeCodeRaw.length > 32) {
+    return { error: "Employee Code must be 32 characters or fewer." };
+  }
   if (phoneRaw.length > 40) {
     return { error: "Phone must be 40 characters or fewer." };
   }
   if (locationRaw.length > 100) {
     return { error: "Location must be 100 characters or fewer." };
   }
+  if (startDateRaw && !DATE_REGEX.test(startDateRaw)) {
+    return { error: "Start Date must follow YYYY-MM-DD format." };
+  }
+  if (skillsRaw.length > 255) {
+    return { error: "Skills must be 255 characters or fewer." };
+  }
   if (notesRaw.length > 1000) {
     return { error: "Notes must be 1000 characters or fewer." };
   }
 
+  const normalizedSkills = skillsRaw
+    ? skillsRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(", ")
+    : null;
+
   return {
     data: {
+      employee_code: employeeCodeRaw || null,
       full_name,
       email,
       department,
@@ -93,6 +137,9 @@ export function validateRecordInput(body: unknown): {
       status,
       phone: phoneRaw || null,
       location: locationRaw || null,
+      manager_id,
+      start_date: startDateRaw || null,
+      skills: normalizedSkills,
       notes: notesRaw || null,
     },
   };

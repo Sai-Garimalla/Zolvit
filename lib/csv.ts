@@ -12,14 +12,18 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 export function exportRecordsToCsv(records: RecordItem[], filename?: string): void {
   const headers = [
     "id",
+    "employee_code",
     "full_name",
     "email",
     "department",
     "role",
     "record_type",
     "status",
+    "manager_name",
     "phone",
     "location",
+    "start_date",
+    "skills",
     "notes",
     "created_at",
   ];
@@ -27,14 +31,18 @@ export function exportRecordsToCsv(records: RecordItem[], filename?: string): vo
   const rows = records.map((record) =>
     [
       record.id,
+      record.employee_code ?? "",
       record.full_name,
       record.email,
       record.department,
       record.role,
       record.record_type,
       record.status,
+      record.manager_name ?? "",
       record.phone ?? "",
       record.location ?? "",
+      record.start_date ?? "",
+      record.skills ?? "",
       record.notes ?? "",
       record.created_at,
     ]
@@ -108,6 +116,7 @@ export function parseCsvRecords(csvText: string): {
   const colIndex = (candidates: string[]) =>
     headers.findIndex((h) => candidates.includes(h));
 
+  const codeIdx = colIndex(["employee_code", "emp_code", "code"]);
   const nameIdx = colIndex(["full_name", "fullname", "name"]);
   const emailIdx = colIndex(["email", "email_address"]);
   const deptIdx = colIndex(["department", "dept"]);
@@ -116,6 +125,8 @@ export function parseCsvRecords(csvText: string): {
   const statusIdx = colIndex(["status", "state"]);
   const phoneIdx = colIndex(["phone", "telephone", "mobile"]);
   const locationIdx = colIndex(["location", "city", "office"]);
+  const startDateIdx = colIndex(["start_date", "joined", "hire_date"]);
+  const skillsIdx = colIndex(["skills", "tags"]);
   const notesIdx = colIndex(["notes", "bio", "description"]);
 
   if (nameIdx === -1 || emailIdx === -1 || deptIdx === -1 || roleIdx === -1) {
@@ -135,6 +146,7 @@ export function parseCsvRecords(csvText: string): {
       statusIdx !== -1 ? normalizeRecordStatus(row[statusIdx]) ?? "Active" : "Active";
 
     parsed.push({
+      employee_code: codeIdx !== -1 && row[codeIdx] ? row[codeIdx] : null,
       full_name: row[nameIdx] ?? "",
       email: row[emailIdx] ?? "",
       department: row[deptIdx] ?? "",
@@ -143,6 +155,9 @@ export function parseCsvRecords(csvText: string): {
       status,
       phone: phoneIdx !== -1 && row[phoneIdx] ? row[phoneIdx] : null,
       location: locationIdx !== -1 && row[locationIdx] ? row[locationIdx] : null,
+      start_date:
+        startDateIdx !== -1 && row[startDateIdx] ? row[startDateIdx] : null,
+      skills: skillsIdx !== -1 && row[skillsIdx] ? row[skillsIdx] : null,
       notes: notesIdx !== -1 && row[notesIdx] ? row[notesIdx] : null,
     });
   }

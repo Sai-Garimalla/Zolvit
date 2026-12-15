@@ -66,7 +66,7 @@ export async function POST(request: Request) {
 
     const hashedPassword = await hashPassword(password);
     const [result] = await pool.query<ResultSetHeader>(
-      "INSERT INTO users (username, password) VALUES (?, ?)",
+      "INSERT INTO users (username, password, role, is_active) VALUES (?, ?, 'manager', TRUE)",
       [username, hashedPassword]
     );
 
@@ -75,13 +75,14 @@ export async function POST(request: Request) {
       action: "AUTH_REGISTER",
       entityType: "auth",
       entityId: result.insertId,
-      summary: `Registered new workspace account`,
+      summary: `Registered new workspace account (manager)`,
     });
 
     return createAuthResponse(
       {
         id: result.insertId,
         username,
+        role: "manager",
       },
       201
     );

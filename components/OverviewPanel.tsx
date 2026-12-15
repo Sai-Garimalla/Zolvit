@@ -17,6 +17,7 @@ import { formatDateTime } from "./RecordBadges";
 interface OverviewPanelProps {
   stats: RecordStats;
   recentLogs: ActivityLogItem[];
+  canWrite?: boolean;
   onFilterDepartment: (dept: string) => void;
   onFilterStatus: (status: string) => void;
   onOpenDirectory: () => void;
@@ -35,6 +36,7 @@ const BAR_COLORS = [
 export default function OverviewPanel({
   stats,
   recentLogs,
+  canWrite = true,
   onFilterDepartment,
   onFilterStatus,
   onOpenDirectory,
@@ -70,14 +72,16 @@ export default function OverviewPanel({
             Browse Directory
             <ArrowUpRight className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={onOpenCreateModal}
-            className="btn-primary"
-          >
-            <Plus className="h-4 w-4" />
-            Add Person
-          </button>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={onOpenCreateModal}
+              className="btn-primary"
+            >
+              <Plus className="h-4 w-4" />
+              Add Person
+            </button>
+          )}
         </div>
       </div>
 

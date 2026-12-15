@@ -1,15 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
   BarChart3,
+  Command,
   Database,
+  GitBranch,
   Loader2,
   LogOut,
   Menu,
   Plus,
+  Search,
   Settings,
   UserCheck,
   Users,
@@ -19,6 +22,7 @@ import { exportRecordsToCsv } from "@/lib/csv";
 import type {
   ActivityLogItem,
   AuthUser,
+  ManagerOption,
   PaginationMeta,
   RecordInput,
   RecordItem,
@@ -26,16 +30,27 @@ import type {
   RecordStatus,
 } from "@/lib/types";
 import ActivityPanel from "./ActivityPanel";
+import CommandPalette from "./CommandPalette";
 import CsvImportModal from "./CsvImportModal";
+import OrgChartPanel from "./OrgChartPanel";
 import OverviewPanel from "./OverviewPanel";
+import { RoleBadge } from "./RecordBadges";
 import RecordDrawer from "./RecordDrawer";
 import RecordFormModal from "./RecordFormModal";
-import RecordsTable, { type SortField } from "./RecordsTable";
+import RecordsTable, {
+  type DirectorySegment,
+  type SortField,
+} from "./RecordsTable";
 import SettingsPanel from "./SettingsPanel";
 import ThemeToggle from "./ThemeToggle";
 import type { ToastType } from "./ToastContainer";
 
-type WorkspaceTab = "overview" | "directory" | "activity" | "settings";
+type WorkspaceTab =
+  | "overview"
+  | "directory"
+  | "orgchart"
+  | "activity"
+  | "settings";
 
 interface DashboardViewProps {
   user: AuthUser;
@@ -49,6 +64,8 @@ const EMPTY_STATS: RecordStats = {
   onboarding: 0,
   onLeave: 0,
   inactive: 0,
+  trashedCount: 0,
+  unassignedManagerCount: 0,
   departmentsCount: 0,
   recentCount: 0,
   byDepartment: [],
@@ -63,8 +80,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: "overview", label: "Overview", icon: BarChart3 },
   { id: "directory", label: "Directory", icon: Users },
+  { id: "orgchart", label: "Org Chart", icon: GitBranch },
   { id: "activity", label: "Activity Log", icon: Activity },
-  { id: "settings", label: "Settings", icon: Settings },
+  { id: "settings", label: "Settings & RBAC", icon: Settings },
 ];
 
 export default function DashboardView({
@@ -74,8 +92,10 @@ export default function DashboardView({
 }: DashboardViewProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [records, setRecords] = useState<RecordItem[]>([]);
+  const [orgRecords, setOrgRecords] = useState<RecordItem[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta>({
     page: 1,
     limit: 25,
@@ -83,9 +103,11 @@ export default function DashboardView({
     totalPages: 1,
   });
   const [departments, setDepartments] = useState<string[]>([]);
+  const [managers, setManagers] = useState<ManagerOption[]>([]);
   const [stats, setStats] = useState<RecordStats>(EMPTY_STATS);
   const [recentLogs, setRecentLogs] = useState<ActivityLogItem[]>([]);
 
+  const [activeSegment, setActiveSegment] = useState<DirectorySegment>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -106,10 +128,24 @@ export default function DashboardView({
   );
   const [csvImportOpen, setCsvImportOpen] = useState(false);
 
+  const canWrite = user.role === "admin" || user.role === "manager";
+
   const handleSessionExpired = useCallback(() => {
     onNotify("info", "Your session expired. Please sign in again.");
     onLogout();
   }, [onLogout, onNotify]);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const fetchRecords = useCallback(
     async (showRefreshToast = false) => {
@@ -124,15 +160,38 @@ export default function DashboardView({
         });
         if (searchQuery.trim()) qs.set("search", searchQuery.trim());
         if (departmentFilter) qs.set("department", departmentFilter);
-        if (statusFilter) qs.set("status", statusFilter);
+
+        if (activeSegment === "trash") {
+          qs.set("trashed", "true");
+        } else {
+          if (activeSegment === "onboarding") {
+            qs.set("status", "Onboarding");
+          } else if (activeSegment === "on_leave") {
+            qs.set("status", "On Leave");
+          } else if (statusFilter) {
+            qs.set("status", statusFilter);
+          }
+
+          if (activeSegment === "no_manager") {
+            qs.set("unassignedManager", "true");
+          }
+        }
+
         if (typeFilter) qs.set("record_type", typeFilter);
 
-        const [recordsRes, activityRes] = await Promise.all([
+        const [recordsRes, orgRes, activityRes] = await Promise.all([
           fetch(`/api/records?${qs.toString()}`, { cache: "no-store" }),
+          fetch("/api/records?all=true&sortBy=full_name&sortDir=asc", {
+            cache: "no-store",
+          }),
           fetch("/api/activity?limit=8", { cache: "no-store" }),
         ]);
 
-        if (recordsRes.status === 401 || activityRes.status === 401) {
+        if (
+          recordsRes.status === 401 ||
+          orgRes.status === 401 ||
+          activityRes.status === 401
+        ) {
           handleSessionExpired();
           return;
         }
@@ -141,6 +200,7 @@ export default function DashboardView({
           records?: RecordItem[];
           pagination?: PaginationMeta;
           departments?: string[];
+          managers?: ManagerOption[];
           stats?: RecordStats;
           error?: string;
         };
@@ -155,11 +215,22 @@ export default function DashboardView({
         setRecords(data.records);
         if (data.pagination) setPagination(data.pagination);
         if (Array.isArray(data.departments)) setDepartments(data.departments);
+        if (Array.isArray(data.managers)) setManagers(data.managers);
         if (data.stats) setStats(data.stats);
 
-        setInspectedRecord((prev) =>
-          prev ? data.records?.find((r) => r.id === prev.id) ?? null : null
-        );
+        if (orgRes.ok) {
+          const orgData = (await orgRes.json()) as { records?: RecordItem[] };
+          if (Array.isArray(orgData.records)) {
+            setOrgRecords(orgData.records);
+            setInspectedRecord((prev) =>
+              prev
+                ? data.records?.find((r) => r.id === prev.id) ??
+                  orgData.records?.find((r) => r.id === prev.id) ??
+                  null
+                : null
+            );
+          }
+        }
 
         if (activityRes.ok) {
           const actData = (await activityRes.json()) as {
@@ -193,6 +264,7 @@ export default function DashboardView({
       departmentFilter,
       statusFilter,
       typeFilter,
+      activeSegment,
       handleSessionExpired,
       onNotify,
     ]
@@ -204,6 +276,13 @@ export default function DashboardView({
     }, 120);
     return () => clearTimeout(timer);
   }, [fetchRecords]);
+
+  const directReports = useMemo(() => {
+    if (!inspectedRecord) return [];
+    return orgRecords.filter(
+      (r) => !r.deleted_at && r.manager_id === inspectedRecord.id
+    );
+  }, [inspectedRecord, orgRecords]);
 
   async function handleCreate(input: RecordInput): Promise<boolean> {
     setErrorBanner(null);
@@ -310,11 +389,12 @@ export default function DashboardView({
     }
   }
 
-  async function handleDelete(id: number): Promise<boolean> {
+  async function handleDelete(id: number, permanent = false): Promise<boolean> {
     try {
-      const response = await fetch(`/api/records/${id}`, {
-        method: "DELETE",
-      });
+      const url = permanent
+        ? `/api/records/${id}?permanent=true`
+        : `/api/records/${id}`;
+      const response = await fetch(url, { method: "DELETE" });
 
       if (response.status === 401) {
         handleSessionExpired();
@@ -331,7 +411,12 @@ export default function DashboardView({
         return false;
       }
 
-      onNotify("success", `Deleted record #${id}.`);
+      onNotify(
+        "success",
+        permanent
+          ? `Permanently purged record #${id}.`
+          : `Archived record #${id} to Trash.`
+      );
       await fetchRecords(false);
       return true;
     } catch {
@@ -340,15 +425,47 @@ export default function DashboardView({
     }
   }
 
-  async function handleBulkStatus(
-    ids: number[],
-    status: RecordStatus
+  async function handleRestore(id: number): Promise<boolean> {
+    try {
+      const response = await fetch(`/api/records/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ restore: true }),
+      });
+
+      if (response.status === 401) {
+        handleSessionExpired();
+        return false;
+      }
+
+      const data = (await response.json()) as {
+        record?: RecordItem;
+        error?: string;
+      };
+
+      if (!response.ok || !data.record) {
+        onNotify("error", data.error || "Failed to restore record.");
+        return false;
+      }
+
+      onNotify("success", `Restored ${data.record.full_name} from archive.`);
+      await fetchRecords(false);
+      return true;
+    } catch {
+      onNotify("error", "Network error while restoring record.");
+      return false;
+    }
+  }
+
+  async function runBulkRequest(
+    payload: Record<string, unknown>,
+    successMsg: (affected: number) => string
   ): Promise<boolean> {
     try {
       const response = await fetch("/api/records/bulk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update_status", ids, status }),
+        body: JSON.stringify(payload),
       });
 
       if (response.status === 401) {
@@ -362,50 +479,15 @@ export default function DashboardView({
       };
 
       if (!response.ok) {
-        onNotify("error", data.error || "Bulk status update failed.");
+        onNotify("error", data.error || "Bulk operation failed.");
         return false;
       }
 
-      onNotify(
-        "success",
-        `Updated ${data.affected ?? ids.length} record(s) to ${status}.`
-      );
+      onNotify("success", successMsg(data.affected ?? 0));
       await fetchRecords(false);
       return true;
     } catch {
-      onNotify("error", "Network error during bulk status update.");
-      return false;
-    }
-  }
-
-  async function handleBulkDelete(ids: number[]): Promise<boolean> {
-    try {
-      const response = await fetch("/api/records/bulk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", ids }),
-      });
-
-      if (response.status === 401) {
-        handleSessionExpired();
-        return false;
-      }
-
-      const data = (await response.json()) as {
-        affected?: number;
-        error?: string;
-      };
-
-      if (!response.ok) {
-        onNotify("error", data.error || "Bulk delete failed.");
-        return false;
-      }
-
-      onNotify("success", `Deleted ${data.affected ?? ids.length} record(s).`);
-      await fetchRecords(false);
-      return true;
-    } catch {
-      onNotify("error", "Network error during bulk delete.");
+      onNotify("error", "Network error during bulk operation.");
       return false;
     }
   }
@@ -454,6 +536,7 @@ export default function DashboardView({
       if (departmentFilter) qs.set("department", departmentFilter);
       if (statusFilter) qs.set("status", statusFilter);
       if (typeFilter) qs.set("record_type", typeFilter);
+      if (activeSegment === "trash") qs.set("trashed", "true");
 
       const response = await fetch(`/api/records?${qs.toString()}`, {
         cache: "no-store",
@@ -500,11 +583,13 @@ export default function DashboardView({
   }
 
   function openCreateModal() {
+    if (!canWrite) return;
     setEditingRecord(null);
     setModalOpen(true);
   }
 
   function openEditModal(record: RecordItem) {
+    if (!canWrite) return;
     setInspectedRecord(null);
     setEditingRecord(record);
     setModalOpen(true);
@@ -523,7 +608,7 @@ export default function DashboardView({
               Zolvit
             </p>
             <p className="font-mono text-[10px] uppercase tracking-wider text-teal-400">
-              Directory v2.0
+              Enterprise v2.5
             </p>
           </div>
         </div>
@@ -559,11 +644,14 @@ export default function DashboardView({
 
         <div className="space-y-3 border-t border-[var(--border-subtle)] p-4">
           <div className="elevated-card p-3.5">
-            <div className="flex items-center gap-2 text-xs font-medium text-ink">
-              <UserCheck className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="truncate">{user.username}</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink">
+                <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span className="truncate">{user.username}</span>
+              </div>
+              <RoleBadge role={user.role} />
             </div>
-            <p className="mt-1 font-mono text-[11px] text-inkMuted">
+            <p className="mt-1.5 font-mono text-[11px] text-inkMuted">
               Signed MySQL Session
             </p>
           </div>
@@ -664,15 +752,28 @@ export default function DashboardView({
             </div>
 
             <div className="flex items-center gap-2.5">
-              <ThemeToggle />
               <button
                 type="button"
-                onClick={openCreateModal}
-                className="btn-primary py-2 text-xs"
+                onClick={() => setPaletteOpen(true)}
+                className="hidden items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-elevated px-3 py-2 text-xs text-inkSecondary transition hover:border-teal-500/50 hover:text-ink sm:inline-flex"
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Add Person</span>
+                <Search className="h-3.5 w-3.5 text-teal-400" />
+                <span>Quick Jump</span>
+                <span className="inline-flex items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-canvas px-1.5 py-0.5 font-mono text-[10px]">
+                  <Command className="h-2.5 w-2.5" />K
+                </span>
               </button>
+              <ThemeToggle compact />
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="btn-primary py-2 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Add Person</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -701,13 +802,16 @@ export default function DashboardView({
             <OverviewPanel
               stats={stats}
               recentLogs={recentLogs}
+              canWrite={canWrite}
               onFilterDepartment={(dept) => {
+                setActiveSegment("all");
                 setDepartmentFilter(dept);
                 setStatusFilter("");
                 setPage(1);
                 setActiveTab("directory");
               }}
               onFilterStatus={(status) => {
+                setActiveSegment("all");
                 setStatusFilter(status);
                 setDepartmentFilter("");
                 setPage(1);
@@ -722,7 +826,15 @@ export default function DashboardView({
           {activeTab === "directory" && (
             <RecordsTable
               records={records}
+              stats={stats}
               pagination={pagination}
+              userRole={user.role}
+              activeSegment={activeSegment}
+              onSegmentChange={(seg) => {
+                setActiveSegment(seg);
+                setStatusFilter("");
+                setPage(1);
+              }}
               searchQuery={searchQuery}
               onSearchChange={(val) => {
                 setSearchQuery(val);
@@ -758,10 +870,43 @@ export default function DashboardView({
               onOpenEdit={openEditModal}
               onInspectRecord={setInspectedRecord}
               onDelete={handleDelete}
-              onBulkStatus={handleBulkStatus}
-              onBulkDelete={handleBulkDelete}
+              onRestore={handleRestore}
+              onBulkStatus={(ids, status) =>
+                runBulkRequest(
+                  { action: "update_status", ids, status },
+                  (n) => `Updated ${n} record(s) to ${status}.`
+                )
+              }
+              onBulkDelete={(ids) =>
+                runBulkRequest(
+                  { action: "delete", ids },
+                  (n) => `Archived ${n} record(s) to Trash.`
+                )
+              }
+              onBulkRestore={(ids) =>
+                runBulkRequest(
+                  { action: "restore", ids },
+                  (n) => `Restored ${n} record(s) from Trash.`
+                )
+              }
+              onBulkPurge={(ids) =>
+                runBulkRequest(
+                  { action: "purge", ids },
+                  (n) => `Permanently purged ${n} record(s).`
+                )
+              }
               onExportCsv={() => void handleExportCsv()}
               onOpenImportCsv={() => setCsvImportOpen(true)}
+            />
+          )}
+
+          {activeTab === "orgchart" && (
+            <OrgChartPanel
+              records={orgRecords}
+              departments={departments}
+              userRole={user.role}
+              onInspectRecord={setInspectedRecord}
+              onOpenCreate={openCreateModal}
             />
           )}
 
@@ -780,10 +925,23 @@ export default function DashboardView({
         </main>
       </div>
 
+      <CommandPalette
+        isOpen={paletteOpen}
+        records={orgRecords}
+        userRole={user.role}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(tab) => setActiveTab(tab)}
+        onInspectRecord={setInspectedRecord}
+        onOpenCreate={openCreateModal}
+        onOpenImportCsv={() => setCsvImportOpen(true)}
+        onExportCsv={() => void handleExportCsv()}
+      />
+
       <RecordFormModal
         isOpen={modalOpen}
         editingRecord={editingRecord}
         departments={departments}
+        managers={managers}
         onClose={() => setModalOpen(false)}
         onCreate={handleCreate}
         onUpdate={handleUpdate}
@@ -791,10 +949,14 @@ export default function DashboardView({
 
       <RecordDrawer
         record={inspectedRecord}
+        directReports={directReports}
+        userRole={user.role}
         onClose={() => setInspectedRecord(null)}
+        onInspectOther={setInspectedRecord}
         onEdit={openEditModal}
         onStatusChange={handleQuickStatus}
         onDelete={handleDelete}
+        onRestore={handleRestore}
       />
 
       <CsvImportModal

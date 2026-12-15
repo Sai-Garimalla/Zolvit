@@ -1,16 +1,25 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   CheckCircle2,
   Database,
   KeyRound,
   Loader2,
   RefreshCw,
+  Shield,
   ShieldCheck,
   UserCheck,
+  Users,
 } from "lucide-react";
-import type { AuthUser, RecordStats } from "@/lib/types";
+import {
+  USER_ROLES,
+  type AuthUser,
+  type RecordStats,
+  type TeamUserItem,
+  type UserRole,
+} from "@/lib/types";
+import { RoleBadge } from "./RecordBadges";
 import type { ToastType } from "./ToastContainer";
 
 interface SettingsPanelProps {
@@ -36,6 +45,12 @@ export default function SettingsPanel({
   );
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
+  const [teamUsers, setTeamUsers] = useState<TeamUserItem[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
+
+  const isAdmin = user.role === "admin";
+
   async function checkHealth() {
     setHealthStatus("checking");
     const start = performance.now();
@@ -50,9 +65,72 @@ export default function SettingsPanel({
     }
   }
 
+  const loadTeamUsers = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingUsers(true);
+    try {
+      const res = await fetch("/api/users", { cache: "no-store" });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as { users?: TeamUserItem[] };
+      if (res.ok && Array.isArray(data.users)) {
+        setTeamUsers(data.users);
+      }
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, [isAdmin, onUnauthorized]);
+
   useEffect(() => {
     void checkHealth();
-  }, []);
+    void loadTeamUsers();
+  }, [loadTeamUsers]);
+
+  async function handleUserAccessUpdate(
+    targetId: number,
+    patch: { role?: UserRole; is_active?: boolean }
+  ) {
+    setUpdatingUserId(targetId);
+    try {
+      const res = await fetch(`/api/users/${targetId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        user?: { id: number; role: UserRole; is_active: boolean };
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        onNotify("error", data.error || "Failed to update user access.");
+        return;
+      }
+      setTeamUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetId
+            ? {
+                ...u,
+                role: data.user?.role ?? u.role,
+                is_active: data.user?.is_active ?? u.is_active,
+              }
+            : u
+        )
+      );
+      onNotify("success", "Updated workspace user access.");
+    } catch {
+      onNotify("error", "Network error updating user access.");
+    } finally {
+      setUpdatingUserId(null);
+    }
+  }
 
   async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -105,27 +183,31 @@ export default function SettingsPanel({
     <div className="space-y-6">
       <div>
         <h2 className="font-display text-xl font-bold text-ink sm:text-2xl">
-          Account &amp; System Diagnostics
+          Security, RBAC &amp; System Diagnostics
         </h2>
         <p className="text-sm text-inkSecondary">
-          Manage your security credentials and inspect live MySQL pool health.
+          Manage your password, inspect MySQL pool latency, and govern team
+          access roles.
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <section className="surface-card p-6 lg:col-span-6">
-          <div className="mb-5 flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-400">
-              <KeyRound className="h-5 w-5" />
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-400">
+                <KeyRound className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-semibold text-ink">
+                  Update Password
+                </h3>
+                <p className="text-xs text-inkSecondary">
+                  Account: <span className="font-mono text-ink">@{user.username}</span>
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="font-display text-base font-semibold text-ink">
-                Update Password
-              </h3>
-              <p className="text-xs text-inkSecondary">
-                Account: <span className="font-mono text-ink">@{user.username}</span>
-              </p>
-            </div>
+            <RoleBadge role={user.role} />
           </div>
 
           <form onSubmit={handlePasswordSubmit} className="space-y-4">
@@ -266,16 +348,16 @@ export default function SettingsPanel({
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs text-ink">
                   <UserCheck className="h-3.5 w-3.5 text-teal-400" />
-                  User #{user.id} · HMAC-SHA256
+                  User #{user.id} · {user.role.toUpperCase()}
                 </span>
               </div>
 
               <div className="elevated-card flex items-center justify-between p-4">
                 <span className="text-xs font-medium text-inkSecondary">
-                  Indexed Records
+                  Directory &amp; Archive
                 </span>
                 <span className="font-mono text-xs font-semibold text-ink">
-                  {stats.total} rows across {stats.departmentsCount} departments
+                  {stats.total} active · {stats.trashedCount} archived
                 </span>
               </div>
             </div>
@@ -287,6 +369,130 @@ export default function SettingsPanel({
           </p>
         </section>
       </div>
+
+      {/* Admin RBAC Team Management */}
+      <section className="surface-card p-6">
+        <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-400">
+              <Shield className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-semibold text-ink">
+                Team &amp; Role Access Control (RBAC)
+              </h3>
+              <p className="text-xs text-inkSecondary">
+                Admins control directory permissions (`admin` full + purge,
+                `manager` write/archive, `viewer` read-only).
+              </p>
+            </div>
+          </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => void loadTeamUsers()}
+              disabled={loadingUsers}
+              className="btn-secondary py-1.5 text-xs"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingUsers ? "animate-spin" : ""}`}
+              />
+              Refresh Team
+            </button>
+          )}
+        </div>
+
+        {!isAdmin ? (
+          <div className="elevated-card flex items-center gap-3 p-4 text-xs text-inkSecondary">
+            <Users className="h-4 w-4 text-teal-400" />
+            <span>
+              Your account has <strong className="text-ink">{user.role}</strong>{" "}
+              permissions. Contact an <strong className="text-ink">admin</strong>{" "}
+              to manage workspace team roles.
+            </span>
+          </div>
+        ) : loadingUsers && teamUsers.length === 0 ? (
+          <div className="flex items-center gap-2 py-8 text-xs text-inkSecondary">
+            <Loader2 className="h-4 w-4 animate-spin text-teal-400" />
+            Loading workspace accounts...
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-[var(--border-subtle)] text-left text-xs">
+              <thead className="font-mono uppercase text-inkSecondary">
+                <tr>
+                  <th className="px-4 py-3">User</th>
+                  <th className="px-4 py-3">Role</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Access Controls</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {teamUsers.map((member) => {
+                  const isSelf = member.id === user.id;
+                  const busy = updatingUserId === member.id;
+                  return (
+                    <tr key={member.id}>
+                      <td className="px-4 py-3 font-medium text-ink">
+                        @{member.username}{" "}
+                        {isSelf && (
+                          <span className="ml-1 font-mono text-[10px] text-teal-400">
+                            (you)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <RoleBadge role={member.role} />
+                      </td>
+                      <td className="px-4 py-3 font-mono">
+                        {member.is_active ? (
+                          <span className="text-emerald-400">Active</span>
+                        ) : (
+                          <span className="text-rose-400">Suspended</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <select
+                            value={member.role}
+                            disabled={busy || isSelf}
+                            aria-label={`Change role for ${member.username}`}
+                            onChange={(e) =>
+                              void handleUserAccessUpdate(member.id, {
+                                role: e.target.value as UserRole,
+                              })
+                            }
+                            className="input-base py-1 pl-2.5 pr-6 text-xs"
+                          >
+                            {USER_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busy || isSelf}
+                            onClick={() =>
+                              void handleUserAccessUpdate(member.id, {
+                                is_active: !member.is_active,
+                              })
+                            }
+                            className="btn-secondary py-1 px-2.5 text-xs"
+                          >
+                            {member.is_active ? "Suspend" : "Activate"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

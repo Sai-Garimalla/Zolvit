@@ -1,6 +1,6 @@
 "use client";
 
-import type { RecordStatus, RecordType } from "@/lib/types";
+import type { RecordStatus, RecordType, UserRole } from "@/lib/types";
 
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -72,6 +72,24 @@ export function TypeBadge({ type }: { type: RecordType }) {
       }`}
     >
       {type}
+    </span>
+  );
+}
+
+export function RoleBadge({ role }: { role: UserRole }) {
+  const map: Record<UserRole, string> = {
+    admin: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+    manager: "border-teal-500/35 bg-teal-500/15 text-teal-300",
+    viewer: "border-slate-500/35 bg-slate-500/15 text-inkSecondary",
+  };
+
+  return (
+    <span
+      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider ${
+        map[role] ?? map.manager
+      }`}
+    >
+      {role}
     </span>
   );
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { logActivity } from "@/lib/activity";
-import { getSessionFromCookies } from "@/lib/auth";
+import { canWriteRecords, getSessionFromCookies } from "@/lib/auth";
 import { initDb } from "@/lib/db";
 import type { RecordInput } from "@/lib/types";
 import {
@@ -12,11 +13,21 @@ import {
 
 const MAX_IMPORT_ROWS = 250;
 
+interface EmailPacket extends RowDataPacket {
+  email: string;
+}
+
 export async function POST(request: Request) {
   try {
     const session = await getSessionFromCookies();
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!canWriteRecords(session.role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Viewer role cannot import records." },
+        { status: 403 }
+      );
     }
 
     const parsed = await parseJsonBody(request);
@@ -43,6 +54,7 @@ export async function POST(request: Request) {
     }
 
     const validated: RecordInput[] = [];
+    const seenEmails = new Set<string>();
     for (let i = 0; i < body.records.length; i += 1) {
       const { data, error } = validateRecordInput(body.records[i]);
       if (error || !data) {
@@ -51,21 +63,45 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+      const lowerEmail = data.email.toLowerCase();
+      if (seenEmails.has(lowerEmail)) {
+        return NextResponse.json(
+          { error: `Row ${i + 1}: Duplicate email ${data.email} inside CSV batch.` },
+          { status: 400 }
+        );
+      }
+      seenEmails.add(lowerEmail);
       validated.push(data);
     }
 
     const pool = await initDb();
+    const emails = Array.from(seenEmails);
+    const placeholders = emails.map(() => "?").join(", ");
+    const [existingEmails] = await pool.query<EmailPacket[]>(
+      `SELECT LOWER(email) AS email FROM records WHERE LOWER(email) IN (${placeholders}) AND deleted_at IS NULL`,
+      emails
+    );
+    if (existingEmails.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Email already exists in directory: ${existingEmails[0].email}`,
+        },
+        { status: 409 }
+      );
+    }
+
     const connection = await pool.getConnection();
 
     try {
       await connection.beginTransaction();
 
       for (const item of validated) {
-        await connection.query(
+        const [res] = await connection.query<ResultSetHeader>(
           `INSERT INTO records
-            (full_name, email, department, role, record_type, status, phone, location, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (employee_code, full_name, email, department, role, record_type, status, phone, location, start_date, skills, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
+            item.employee_code ?? null,
             item.full_name,
             item.email,
             item.department,
@@ -74,9 +110,18 @@ export async function POST(request: Request) {
             item.status,
             item.phone,
             item.location,
+            item.start_date ?? null,
+            item.skills ?? null,
             item.notes,
           ]
         );
+        if (!item.employee_code) {
+          const autoCode = `ZLV-${String(res.insertId).padStart(4, "0")}`;
+          await connection.query(
+            "UPDATE records SET employee_code = ? WHERE id = ?",
+            [autoCode, res.insertId]
+          );
+        }
       }
 
       await connection.commit();

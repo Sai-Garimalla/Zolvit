@@ -5,6 +5,7 @@ import { Loader2, PlusCircle, Save, X } from "lucide-react";
 import {
   RECORD_STATUSES,
   RECORD_TYPES,
+  type ManagerOption,
   type RecordInput,
   type RecordItem,
   type RecordStatus,
@@ -15,12 +16,14 @@ interface RecordFormModalProps {
   isOpen: boolean;
   editingRecord: RecordItem | null;
   departments: string[];
+  managers: ManagerOption[];
   onClose: () => void;
   onCreate: (input: RecordInput) => Promise<boolean>;
   onUpdate: (id: number, input: RecordInput) => Promise<boolean>;
 }
 
 const EMPTY_FORM: RecordInput = {
+  employee_code: "",
   full_name: "",
   email: "",
   department: "",
@@ -29,6 +32,9 @@ const EMPTY_FORM: RecordInput = {
   status: "Active",
   phone: "",
   location: "",
+  manager_id: null,
+  start_date: "",
+  skills: "",
   notes: "",
 };
 
@@ -36,6 +42,7 @@ export default function RecordFormModal({
   isOpen,
   editingRecord,
   departments,
+  managers,
   onClose,
   onCreate,
   onUpdate,
@@ -47,6 +54,7 @@ export default function RecordFormModal({
     if (!isOpen) return;
     if (editingRecord) {
       setForm({
+        employee_code: editingRecord.employee_code ?? "",
         full_name: editingRecord.full_name,
         email: editingRecord.email,
         department: editingRecord.department,
@@ -55,6 +63,9 @@ export default function RecordFormModal({
         status: editingRecord.status,
         phone: editingRecord.phone ?? "",
         location: editingRecord.location ?? "",
+        manager_id: editingRecord.manager_id ?? null,
+        start_date: editingRecord.start_date ?? "",
+        skills: editingRecord.skills ?? "",
         notes: editingRecord.notes ?? "",
       });
     } else {
@@ -76,12 +87,16 @@ export default function RecordFormModal({
   if (!isOpen) return null;
 
   const isEdit = Boolean(editingRecord);
+  const availableManagers = managers.filter(
+    (m) => !editingRecord || m.id !== editingRecord.id
+  );
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isSubmitting) return;
 
     const payload: RecordInput = {
+      employee_code: form.employee_code?.trim() || null,
       full_name: form.full_name.trim(),
       email: form.email.trim(),
       department: form.department.trim(),
@@ -90,6 +105,9 @@ export default function RecordFormModal({
       status: form.status,
       phone: form.phone?.trim() || null,
       location: form.location?.trim() || null,
+      manager_id: form.manager_id ?? null,
+      start_date: form.start_date?.trim() || null,
+      skills: form.skills?.trim() || null,
       notes: form.notes?.trim() || null,
     };
 
@@ -119,13 +137,13 @@ export default function RecordFormModal({
               className="font-display text-lg font-bold text-ink"
             >
               {isEdit
-                ? `Edit Record #${editingRecord?.id}`
+                ? `Edit ${editingRecord?.employee_code || `Record #${editingRecord?.id}`}`
                 : "Add Person to Directory"}
             </h2>
             <p className="text-xs text-inkSecondary">
               {isEdit
-                ? "Update profile attributes and persist changes to MySQL."
-                : "Create a complete student, employee, faculty, or contractor profile."}
+                ? "Update profile attributes, reporting manager, and skills in MySQL."
+                : "Create a complete profile with auto-generated code, reporting line, and skills."}
             </p>
           </div>
           <button
@@ -291,6 +309,55 @@ export default function RecordFormModal({
 
             <div>
               <label
+                htmlFor="modal-manager"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-inkSecondary"
+              >
+                Reports To (Manager)
+              </label>
+              <select
+                id="modal-manager"
+                value={form.manager_id ?? ""}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    manager_id: e.target.value ? Number(e.target.value) : null,
+                  }))
+                }
+                disabled={isSubmitting}
+                className="input-base w-full"
+              >
+                <option value="">No Manager (Top-Level Lead)</option>
+                {availableManagers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.full_name} — {m.role} ({m.department})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="modal-emp-code"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-inkSecondary"
+              >
+                Directory Code
+              </label>
+              <input
+                id="modal-emp-code"
+                type="text"
+                maxLength={32}
+                value={form.employee_code ?? ""}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, employee_code: e.target.value }))
+                }
+                placeholder="Auto-generated (e.g. ZLV-0007)"
+                disabled={isSubmitting}
+                className="input-base w-full font-mono"
+              />
+            </div>
+
+            <div>
+              <label
                 htmlFor="modal-phone"
                 className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-inkSecondary"
               >
@@ -326,6 +393,46 @@ export default function RecordFormModal({
                   setForm((prev) => ({ ...prev, location: e.target.value }))
                 }
                 placeholder="San Francisco, CA"
+                disabled={isSubmitting}
+                className="input-base w-full"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="modal-start-date"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-inkSecondary"
+              >
+                Start Date
+              </label>
+              <input
+                id="modal-start-date"
+                type="date"
+                value={form.start_date ?? ""}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, start_date: e.target.value }))
+                }
+                disabled={isSubmitting}
+                className="input-base w-full font-mono"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="modal-skills"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-inkSecondary"
+              >
+                Skills / Tags (comma separated)
+              </label>
+              <input
+                id="modal-skills"
+                type="text"
+                maxLength={255}
+                value={form.skills ?? ""}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, skills: e.target.value }))
+                }
+                placeholder="TypeScript, MySQL, Architecture"
                 disabled={isSubmitting}
                 className="input-base w-full"
               />

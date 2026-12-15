@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
 import { initDb } from "./db";
-import type { AuthUser } from "./types";
+import type { AuthUser, UserRole } from "./types";
 
 export const SESSION_COOKIE_NAME = "auth_session";
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -11,6 +11,7 @@ const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 export interface SessionPayload {
   userId: number;
   username: string;
+  role: UserRole;
   jti: string;
   exp: number;
 }
@@ -19,9 +20,23 @@ interface RevokedRow extends RowDataPacket {
   jti: string;
 }
 
+interface UserAuthRow extends RowDataPacket {
+  id: number;
+  username: string;
+  role: string;
+  is_active: number | boolean;
+}
+
 const globalForAuth = globalThis as typeof globalThis & {
   __revokedSessions?: Map<string, number>;
 };
+
+function normalizeRole(raw: unknown): UserRole {
+  if (raw === "admin" || raw === "manager" || raw === "viewer") {
+    return raw;
+  }
+  return "manager";
+}
 
 function getRevokedStore(): Map<string, number> {
   if (!globalForAuth.__revokedSessions) {
@@ -63,10 +78,15 @@ function signPayload(encodedPayload: string): string {
     .digest("base64url");
 }
 
-export function createSessionToken(userId: number, username: string): string {
+export function createSessionToken(
+  userId: number,
+  username: string,
+  role: UserRole = "manager"
+): string {
   const payload: SessionPayload = {
     userId,
     username,
+    role,
     jti: crypto.randomUUID(),
     exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
   };
@@ -78,7 +98,9 @@ export function createSessionToken(userId: number, username: string): string {
   return `${encodedPayload}.${signature}`;
 }
 
-export function verifySessionToken(token: string | undefined): SessionPayload | null {
+export function verifySessionToken(
+  token: string | undefined
+): SessionPayload | null {
   if (!token) return null;
 
   const parts = token.split(".");
@@ -97,7 +119,7 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
   try {
     const decoded = JSON.parse(
       Buffer.from(encodedPayload, "base64url").toString("utf8")
-    ) as SessionPayload;
+    ) as Partial<SessionPayload>;
 
     if (
       typeof decoded.userId !== "number" ||
@@ -112,7 +134,13 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
       return null;
     }
 
-    return decoded;
+    return {
+      userId: decoded.userId,
+      username: decoded.username,
+      role: normalizeRole(decoded.role),
+      jti: decoded.jti,
+      exp: decoded.exp,
+    };
   } catch {
     return null;
   }
@@ -153,19 +181,32 @@ export async function getSessionFromCookies(): Promise<SessionPayload | null> {
 
   try {
     const pool = await initDb();
-    const [rows] = await pool.query<RevokedRow[]>(
+    const [revokedRows] = await pool.query<RevokedRow[]>(
       "SELECT jti FROM revoked_sessions WHERE jti = ? LIMIT 1",
       [session.jti]
     );
-    if (rows.length > 0) {
+    if (revokedRows.length > 0) {
       revokedStore.set(session.jti, session.exp);
       return null;
     }
+
+    const [userRows] = await pool.query<UserAuthRow[]>(
+      "SELECT id, username, role, is_active FROM users WHERE id = ? LIMIT 1",
+      [session.userId]
+    );
+    const dbUser = userRows[0];
+    if (!dbUser || !Boolean(dbUser.is_active)) {
+      return null;
+    }
+
+    return {
+      ...session,
+      username: dbUser.username,
+      role: normalizeRole(dbUser.role),
+    };
   } catch {
     return null;
   }
-
-  return session;
 }
 
 export function getSessionCookieOptions(maxAge = SESSION_MAX_AGE_SECONDS) {
@@ -181,11 +222,19 @@ export function getSessionCookieOptions(maxAge = SESSION_MAX_AGE_SECONDS) {
 
 /** Builds a JSON response containing the authenticated user and sets the signed session cookie. */
 export function createAuthResponse(user: AuthUser, status = 200): NextResponse {
-  const token = createSessionToken(user.id, user.username);
+  const token = createSessionToken(user.id, user.username, user.role);
   const response = NextResponse.json({ user }, { status });
   response.cookies.set({
     ...getSessionCookieOptions(),
     value: token,
   });
   return response;
+}
+
+export function canWriteRecords(role: UserRole): boolean {
+  return role === "admin" || role === "manager";
+}
+
+export function canAdminRecords(role: UserRole): boolean {
+  return role === "admin";
 }

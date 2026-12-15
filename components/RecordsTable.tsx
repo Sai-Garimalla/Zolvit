@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -10,6 +12,7 @@ import {
   ChevronRight,
   Download,
   Eye,
+  GitBranch,
   LayoutGrid,
   Loader2,
   Mail,
@@ -29,7 +32,9 @@ import {
   RECORD_TYPES,
   type PaginationMeta,
   type RecordItem,
+  type RecordStats,
   type RecordStatus,
+  type UserRole,
 } from "@/lib/types";
 import {
   formatShortDate,
@@ -47,9 +52,20 @@ export type SortField =
   | "status"
   | "created_at";
 
+export type DirectorySegment =
+  | "all"
+  | "onboarding"
+  | "on_leave"
+  | "no_manager"
+  | "trash";
+
 interface RecordsTableProps {
   records: RecordItem[];
+  stats: RecordStats;
   pagination: PaginationMeta;
+  userRole: UserRole;
+  activeSegment: DirectorySegment;
+  onSegmentChange: (segment: DirectorySegment) => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   departmentFilter: string;
@@ -69,16 +85,23 @@ interface RecordsTableProps {
   onOpenCreate: () => void;
   onOpenEdit: (record: RecordItem) => void;
   onInspectRecord: (record: RecordItem) => void;
-  onDelete: (id: number) => Promise<boolean>;
+  onDelete: (id: number, permanent?: boolean) => Promise<boolean>;
+  onRestore: (id: number) => Promise<boolean>;
   onBulkStatus: (ids: number[], status: RecordStatus) => Promise<boolean>;
   onBulkDelete: (ids: number[]) => Promise<boolean>;
+  onBulkRestore: (ids: number[]) => Promise<boolean>;
+  onBulkPurge: (ids: number[]) => Promise<boolean>;
   onExportCsv: () => void;
   onOpenImportCsv: () => void;
 }
 
 export default function RecordsTable({
   records,
+  stats,
   pagination,
+  userRole,
+  activeSegment,
+  onSegmentChange,
   searchQuery,
   onSearchChange,
   departmentFilter,
@@ -99,8 +122,11 @@ export default function RecordsTable({
   onOpenEdit,
   onInspectRecord,
   onDelete,
+  onRestore,
   onBulkStatus,
   onBulkDelete,
+  onBulkRestore,
+  onBulkPurge,
   onExportCsv,
   onOpenImportCsv,
 }: RecordsTableProps) {
@@ -112,12 +138,19 @@ export default function RecordsTable({
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [restoringId, setRestoringId] = useState<number | null>(null);
+
+  const canWrite = userRole === "admin" || userRole === "manager";
+  const canAdmin = userRole === "admin";
+  const isTrashView = activeSegment === "trash";
 
   useEffect(() => {
     setSelectedIds((prev) =>
       prev.filter((id) => records.some((r) => r.id === id))
     );
-  }, [records]);
+    setConfirmBulkDelete(false);
+    setConfirmDeleteId(null);
+  }, [records, activeSegment]);
 
   const allOnPageSelected =
     records.length > 0 && records.every((r) => selectedIds.includes(r.id));
@@ -138,9 +171,15 @@ export default function RecordsTable({
 
   async function handleConfirmDelete(id: number) {
     setDeletingId(id);
-    const ok = await onDelete(id);
+    const ok = await onDelete(id, isTrashView && canAdmin);
     setDeletingId(null);
     if (ok) setConfirmDeleteId(null);
+  }
+
+  async function handleRestoreRow(id: number) {
+    setRestoringId(id);
+    await onRestore(id);
+    setRestoringId(null);
   }
 
   async function handleBulkApplyStatus() {
@@ -154,12 +193,22 @@ export default function RecordsTable({
   async function handleBulkDeleteConfirm() {
     if (selectedIds.length === 0 || isBulkBusy) return;
     setIsBulkBusy(true);
-    const ok = await onBulkDelete(selectedIds);
+    const ok = isTrashView
+      ? await onBulkPurge(selectedIds)
+      : await onBulkDelete(selectedIds);
     setIsBulkBusy(false);
     if (ok) {
       setSelectedIds([]);
       setConfirmBulkDelete(false);
     }
+  }
+
+  async function handleBulkRestoreClick() {
+    if (selectedIds.length === 0 || isBulkBusy) return;
+    setIsBulkBusy(true);
+    const ok = await onBulkRestore(selectedIds);
+    setIsBulkBusy(false);
+    if (ok) setSelectedIds([]);
   }
 
   function renderSortIcon(field: SortField) {
@@ -181,28 +230,47 @@ export default function RecordsTable({
     pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.limit + 1;
   const endRow = Math.min(pagination.total, pagination.page * pagination.limit);
 
+  const segments: Array<{
+    id: DirectorySegment;
+    label: string;
+    count: number;
+  }> = [
+    { id: "all", label: "Active Directory", count: stats.total },
+    { id: "onboarding", label: "Onboarding Queue", count: stats.onboarding },
+    { id: "on_leave", label: "On Leave", count: stats.onLeave },
+    {
+      id: "no_manager",
+      label: "Top-Level / No Manager",
+      count: stats.unassignedManagerCount,
+    },
+    { id: "trash", label: "Archive / Trash", count: stats.trashedCount },
+  ];
+
   return (
     <div className="space-y-4">
-      {/* Header & Quick Actions */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
           <h2 className="font-display text-xl font-bold text-ink sm:text-2xl">
             People Directory
           </h2>
           <p className="text-sm text-inkSecondary">
-            Search, filter, bulk-manage, and inspect all MySQL records.
+            {canWrite
+              ? "Search, filter, manage reporting lines, and recover archived records."
+              : "Read-only directory view (Viewer role)."}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenImportCsv}
-            className="btn-secondary py-2 text-xs"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import CSV
-          </button>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              className="btn-secondary py-2 text-xs"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Import CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={onExportCsv}
@@ -211,15 +279,44 @@ export default function RecordsTable({
             <Download className="h-3.5 w-3.5" />
             Export CSV
           </button>
-          <button
-            type="button"
-            onClick={onOpenCreate}
-            className="btn-primary py-2 text-xs"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Person
-          </button>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={onOpenCreate}
+              className="btn-primary py-2 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Person
+            </button>
+          )}
         </div>
+      </div>
+
+      {/* Saved View Segments */}
+      <div className="flex flex-wrap items-center gap-2">
+        {segments.map((seg) => {
+          const isActive = activeSegment === seg.id;
+          return (
+            <button
+              key={seg.id}
+              type="button"
+              onClick={() => onSegmentChange(seg.id)}
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                isActive
+                  ? seg.id === "trash"
+                    ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                    : "border-teal-500/40 bg-teal-500/15 text-teal-300"
+                  : "border-[var(--border-subtle)] bg-surface text-inkSecondary hover:border-[var(--border-strong)] hover:text-ink"
+              }`}
+            >
+              {seg.id === "trash" && <Archive className="h-3.5 w-3.5" />}
+              <span>{seg.label}</span>
+              <span className="rounded-md bg-canvas/70 px-1.5 py-0.5 font-mono text-[10px]">
+                {seg.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Filters & View Switcher */}
@@ -232,7 +329,7 @@ export default function RecordsTable({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search name, email, role, #ID..."
+                placeholder="Search name, skills, code, email..."
                 aria-label="Search records"
                 className="input-base w-full py-2 pl-9 text-xs"
               />
@@ -342,7 +439,7 @@ export default function RecordsTable({
         </div>
 
         {/* Bulk Actions Bar */}
-        {selectedIds.length > 0 && (
+        {canWrite && selectedIds.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-2.5">
             <div className="flex items-center gap-3 text-xs">
               <span className="font-mono font-bold text-teal-300">
@@ -358,64 +455,114 @@ export default function RecordsTable({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={bulkStatusTarget}
-                onChange={(e) =>
-                  setBulkStatusTarget(e.target.value as RecordStatus)
-                }
-                aria-label="Bulk target status"
-                disabled={isBulkBusy}
-                className="input-base py-1.5 text-xs"
-              >
-                {RECORD_STATUSES.map((status) => (
-                  <option key={status} value={status}>
-                    Set {status}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => void handleBulkApplyStatus()}
-                disabled={isBulkBusy}
-                className="btn-primary py-1.5 text-xs"
-              >
-                {isBulkBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" />
-                )}
-                Apply
-              </button>
-
-              {confirmBulkDelete ? (
-                <div className="flex items-center gap-1.5">
+              {isTrashView ? (
+                <>
                   <button
                     type="button"
-                    onClick={() => void handleBulkDeleteConfirm()}
+                    onClick={() => void handleBulkRestoreClick()}
                     disabled={isBulkBusy}
-                    className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400"
+                    className="btn-primary py-1.5 text-xs"
                   >
-                    Confirm Delete ({selectedIds.length})
+                    {isBulkBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArchiveRestore className="h-3.5 w-3.5" />
+                    )}
+                    Restore Selected
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmBulkDelete(false)}
-                    disabled={isBulkBusy}
-                    className="btn-secondary py-1.5 text-xs"
-                  >
-                    Cancel
-                  </button>
-                </div>
+                  {canAdmin &&
+                    (confirmBulkDelete ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleBulkDeleteConfirm()}
+                          disabled={isBulkBusy}
+                          className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white"
+                        >
+                          Purge Permanently ({selectedIds.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(false)}
+                          className="btn-secondary py-1.5 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDelete(true)}
+                        disabled={isBulkBusy}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Purge Permanently
+                      </button>
+                    ))}
+                </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmBulkDelete(true)}
-                  disabled={isBulkBusy}
-                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete Selected
-                </button>
+                <>
+                  <select
+                    value={bulkStatusTarget}
+                    onChange={(e) =>
+                      setBulkStatusTarget(e.target.value as RecordStatus)
+                    }
+                    aria-label="Bulk target status"
+                    disabled={isBulkBusy}
+                    className="input-base py-1.5 text-xs"
+                  >
+                    {RECORD_STATUSES.map((status) => (
+                      <option key={status} value={status}>
+                        Set {status}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkApplyStatus()}
+                    disabled={isBulkBusy}
+                    className="btn-primary py-1.5 text-xs"
+                  >
+                    {isBulkBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    Apply
+                  </button>
+
+                  {confirmBulkDelete ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkDeleteConfirm()}
+                        disabled={isBulkBusy}
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400"
+                      >
+                        Archive ({selectedIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBulkDelete(false)}
+                        disabled={isBulkBusy}
+                        className="btn-secondary py-1.5 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkDelete(true)}
+                      disabled={isBulkBusy}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      Archive Selected
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -427,35 +574,29 @@ export default function RecordsTable({
         {isLoading && records.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 py-20 text-inkSecondary">
             <Loader2 className="h-8 w-8 animate-spin text-teal-400" />
-            <p className="text-sm font-medium">
-              Querying MySQL directory...
-            </p>
+            <p className="text-sm font-medium">Querying MySQL directory...</p>
           </div>
         ) : records.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 px-4 py-20 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-elevated text-inkMuted">
-              <Users className="h-6 w-6" />
+              {isTrashView ? (
+                <Archive className="h-6 w-6" />
+              ) : (
+                <Users className="h-6 w-6" />
+              )}
             </div>
             <p className="font-display text-base font-semibold text-ink">
-              {hasFilters
+              {isTrashView
+                ? "Archive / Trash is empty"
+                : hasFilters
                 ? "No records match your active filters"
-                : "Your directory is empty"}
+                : "No records in this view"}
             </p>
             <p className="max-w-sm text-xs text-inkSecondary">
-              {hasFilters
-                ? "Try clearing one or more filters, or broaden your search query."
-                : "Add your first person or import a CSV batch to get started."}
+              {isTrashView
+                ? "Archived people appear here so you can restore them anytime."
+                : "Try clearing filters or adding a new person to the directory."}
             </p>
-            <div className="mt-1 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onOpenCreate}
-                className="btn-primary py-2 text-xs"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Person
-              </button>
-            </div>
           </div>
         ) : viewMode === "grid" ? (
           <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
@@ -471,13 +612,15 @@ export default function RecordsTable({
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-3">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleRow(record.id)}
-                          aria-label={`Select ${record.full_name}`}
-                          className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
-                        />
+                        {canWrite && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleRow(record.id)}
+                            aria-label={`Select ${record.full_name}`}
+                            className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
+                          />
+                        )}
                         <div
                           className={`flex h-10 w-10 items-center justify-center rounded-xl border font-display text-xs font-bold ${getAvatarTone(
                             record.full_name
@@ -499,7 +642,7 @@ export default function RecordsTable({
                         </div>
                       </div>
                       <span className="font-mono text-[11px] text-inkMuted">
-                        #{record.id}
+                        {record.employee_code || `#${record.id}`}
                       </span>
                     </div>
 
@@ -516,6 +659,14 @@ export default function RecordsTable({
                         <Mail className="h-3.5 w-3.5 shrink-0 text-teal-400" />
                         <span className="truncate">{record.email}</span>
                       </p>
+                      {record.manager_name && (
+                        <p className="flex items-center gap-2 truncate">
+                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                          <span className="truncate">
+                            Reports to {record.manager_name}
+                          </span>
+                        </p>
+                      )}
                       {record.location && (
                         <p className="flex items-center gap-2 truncate">
                           <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -537,13 +688,15 @@ export default function RecordsTable({
                       >
                         Inspect
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenEdit(record)}
-                        className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-medium text-inkSecondary transition hover:border-teal-500/40 hover:text-teal-400"
-                      >
-                        Edit
-                      </button>
+                      {canWrite && !isTrashView && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenEdit(record)}
+                          className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-medium text-inkSecondary transition hover:border-teal-500/40 hover:text-teal-400"
+                        >
+                          Edit
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -555,22 +708,24 @@ export default function RecordsTable({
             <table className="min-w-full divide-y divide-[var(--border-subtle)] text-left text-sm">
               <thead className="bg-elevated/60 font-mono text-[11px] uppercase tracking-wider text-inkSecondary">
                 <tr>
-                  <th scope="col" className="w-10 px-4 py-3.5">
-                    <input
-                      type="checkbox"
-                      checked={allOnPageSelected}
-                      onChange={toggleSelectAll}
-                      aria-label="Select all records on this page"
-                      className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
-                    />
-                  </th>
+                  {canWrite && (
+                    <th scope="col" className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        checked={allOnPageSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Select all records on this page"
+                        className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
+                      />
+                    </th>
+                  )}
                   <th scope="col" className="px-4 py-3.5">
                     <button
                       type="button"
                       onClick={() => onSortChange("id")}
                       className="inline-flex items-center gap-1 hover:text-ink"
                     >
-                      ID {renderSortIcon("id")}
+                      Code {renderSortIcon("id")}
                     </button>
                   </th>
                   <th scope="col" className="px-4 py-3.5">
@@ -588,7 +743,7 @@ export default function RecordsTable({
                       onClick={() => onSortChange("department")}
                       className="inline-flex items-center gap-1 hover:text-ink"
                     >
-                      Department &amp; Role {renderSortIcon("department")}
+                      Department &amp; Manager {renderSortIcon("department")}
                     </button>
                   </th>
                   <th scope="col" className="px-4 py-3.5">
@@ -628,6 +783,7 @@ export default function RecordsTable({
                   const isSelected = selectedIds.includes(record.id);
                   const isConfirming = confirmDeleteId === record.id;
                   const isDeleting = deletingId === record.id;
+                  const isRestoring = restoringId === record.id;
 
                   return (
                     <tr
@@ -640,18 +796,20 @@ export default function RecordsTable({
                           : "hover:bg-elevated/50"
                       }`}
                     >
-                      <td className="px-4 py-3.5">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => toggleRow(record.id)}
-                          aria-label={`Select ${record.full_name}`}
-                          className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
-                        />
-                      </td>
+                      {canWrite && (
+                        <td className="px-4 py-3.5">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleRow(record.id)}
+                            aria-label={`Select ${record.full_name}`}
+                            className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
+                          />
+                        </td>
+                      )}
 
                       <td className="whitespace-nowrap px-4 py-3.5 font-mono text-xs text-inkMuted">
-                        #{record.id}
+                        {record.employee_code || `#${record.id}`}
                       </td>
 
                       <td className="px-4 py-3.5">
@@ -680,10 +838,12 @@ export default function RecordsTable({
 
                       <td className="px-4 py-3.5">
                         <p className="font-medium text-ink">
-                          {record.department}
+                          {record.department} · {record.role}
                         </p>
                         <p className="text-xs text-inkSecondary">
-                          {record.role}
+                          {record.manager_name
+                            ? `Reports to ${record.manager_name}`
+                            : "Top-Level Lead"}
                         </p>
                       </td>
 
@@ -711,7 +871,7 @@ export default function RecordsTable({
                               {isDeleting && (
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               )}
-                              Confirm
+                              {isTrashView ? "Purge" : "Archive"}
                             </button>
                             <button
                               type="button"
@@ -733,24 +893,51 @@ export default function RecordsTable({
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenEdit(record)}
-                              title="Edit record"
-                              aria-label={`Edit ${record.full_name}`}
-                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-inkSecondary transition hover:border-amber-500/40 hover:text-amber-400"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(record.id)}
-                              title="Delete record"
-                              aria-label={`Delete ${record.full_name}`}
-                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-rose-400 transition hover:border-rose-500/40 hover:bg-rose-500/10"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+
+                            {canWrite && isTrashView && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreRow(record.id)}
+                                disabled={isRestoring}
+                                title="Restore from archive"
+                                aria-label={`Restore ${record.full_name}`}
+                                className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-emerald-400 transition hover:border-emerald-500/40 hover:bg-emerald-500/10"
+                              >
+                                {isRestoring ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <ArchiveRestore className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
+
+                            {canWrite && !isTrashView && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenEdit(record)}
+                                title="Edit record"
+                                aria-label={`Edit ${record.full_name}`}
+                                className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-inkSecondary transition hover:border-amber-500/40 hover:text-amber-400"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+
+                            {canWrite && (!isTrashView || canAdmin) && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(record.id)}
+                                title={
+                                  isTrashView
+                                    ? "Permanently purge"
+                                    : "Archive to trash"
+                                }
+                                aria-label={`Delete ${record.full_name}`}
+                                className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-rose-400 transition hover:border-rose-500/40 hover:bg-rose-500/10"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>
