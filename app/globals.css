@@ -2,8 +2,104 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+html.dark {
+  color-scheme: dark;
+  --bg-canvas: #070b12;
+  --bg-surface: #0d131f;
+  --bg-elevated: #131b2c;
+  --bg-muted: #1a2438;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent-primary: #14b8a6;
+  --accent-primary-hover: #0d9488;
+  --accent-primary-soft: rgba(20, 184, 166, 0.14);
+  --accent-amber: #f59e0b;
+  --grid-line: rgba(148, 163, 184, 0.05);
+}
+
+html.light {
+  color-scheme: light;
+  --bg-canvas: #f4f1ea;
+  --bg-surface: #fcfbf8;
+  --bg-elevated: #ffffff;
+  --bg-muted: #eae5da;
+  --border-subtle: rgba(28, 25, 23, 0.1);
+  --border-strong: rgba(28, 25, 23, 0.2);
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #78716c;
+  --accent-primary: #0f766e;
+  --accent-primary-hover: #115e59;
+  --accent-primary-soft: rgba(15, 118, 110, 0.1);
+  --accent-amber: #d97706;
+  --grid-line: rgba(28, 25, 23, 0.045);
+}
+
 @layer base {
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    @apply antialiased transition-colors duration-200;
   }
+}
+
+@layer components {
+  .surface-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    @apply rounded-2xl transition-colors;
+  }
+
+  .elevated-card {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    @apply rounded-2xl transition-colors;
+  }
+
+  .input-base {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    @apply rounded-xl px-3.5 py-2.5 text-sm outline-none transition placeholder:text-inkMuted focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 disabled:opacity-60;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-teal-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm shadow-teal-500/20 transition hover:bg-teal-400 focus:outline-none focus:ring-2 focus:ring-teal-400 focus:ring-offset-2 focus:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .btn-secondary {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition hover:border-teal-500/50 hover:text-teal-400 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+}
+
+.bg-grid-pattern {
+  background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
 }

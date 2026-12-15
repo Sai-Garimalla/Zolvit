@@ -1,423 +1,812 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  LayoutGrid,
   Loader2,
+  Mail,
+  MapPin,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
+  Table2,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
-import type { RecordInput, RecordItem } from "@/lib/types";
+import {
+  RECORD_STATUSES,
+  RECORD_TYPES,
+  type PaginationMeta,
+  type RecordItem,
+  type RecordStatus,
+} from "@/lib/types";
+import {
+  formatShortDate,
+  getAvatarTone,
+  getInitials,
+  StatusBadge,
+  TypeBadge,
+} from "./RecordBadges";
+
+export type SortField =
+  | "id"
+  | "full_name"
+  | "department"
+  | "record_type"
+  | "status"
+  | "created_at";
 
 interface RecordsTableProps {
   records: RecordItem[];
-  filteredRecords: RecordItem[];
+  pagination: PaginationMeta;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   departmentFilter: string;
   onDepartmentFilterChange: (value: string) => void;
+  statusFilter: string;
+  onStatusFilterChange: (value: string) => void;
+  typeFilter: string;
+  onTypeFilterChange: (value: string) => void;
   departments: string[];
+  sortBy: SortField;
+  sortDir: "asc" | "desc";
+  onSortChange: (field: SortField) => void;
+  onPageChange: (page: number) => void;
+  onLimitChange: (limit: number) => void;
   isLoading: boolean;
   onRefresh: () => void;
-  onUpdate: (id: number, input: RecordInput) => Promise<boolean>;
+  onOpenCreate: () => void;
+  onOpenEdit: (record: RecordItem) => void;
+  onInspectRecord: (record: RecordItem) => void;
   onDelete: (id: number) => Promise<boolean>;
-}
-
-function formatDate(isoDate: string): string {
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  onBulkStatus: (ids: number[], status: RecordStatus) => Promise<boolean>;
+  onBulkDelete: (ids: number[]) => Promise<boolean>;
+  onExportCsv: () => void;
+  onOpenImportCsv: () => void;
 }
 
 export default function RecordsTable({
   records,
-  filteredRecords,
+  pagination,
   searchQuery,
   onSearchChange,
   departmentFilter,
   onDepartmentFilterChange,
+  statusFilter,
+  onStatusFilterChange,
+  typeFilter,
+  onTypeFilterChange,
   departments,
+  sortBy,
+  sortDir,
+  onSortChange,
+  onPageChange,
+  onLimitChange,
   isLoading,
   onRefresh,
-  onUpdate,
+  onOpenCreate,
+  onOpenEdit,
+  onInspectRecord,
   onDelete,
+  onBulkStatus,
+  onBulkDelete,
+  onExportCsv,
+  onOpenImportCsv,
 }: RecordsTableProps) {
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editDraft, setEditDraft] = useState<RecordInput>({
-    full_name: "",
-    email: "",
-    department: "",
-    role: "",
-  });
-  const [savingId, setSavingId] = useState<number | null>(null);
+  const [viewMode, setViewMode] = useState<"table" | "grid">("table");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkStatusTarget, setBulkStatusTarget] =
+    useState<RecordStatus>("Active");
+  const [isBulkBusy, setIsBulkBusy] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
-  function startEdit(record: RecordItem) {
-    setConfirmDeleteId(null);
-    setEditingId(record.id);
-    setEditDraft({
-      full_name: record.full_name,
-      email: record.email,
-      department: record.department,
-      role: record.role,
-    });
-  }
+  useEffect(() => {
+    setSelectedIds((prev) =>
+      prev.filter((id) => records.some((r) => r.id === id))
+    );
+  }, [records]);
 
-  function cancelEdit() {
-    setEditingId(null);
-  }
+  const allOnPageSelected =
+    records.length > 0 && records.every((r) => selectedIds.includes(r.id));
 
-  async function saveEdit(id: number) {
-    setSavingId(id);
-    const updated = await onUpdate(id, {
-      full_name: editDraft.full_name.trim(),
-      email: editDraft.email.trim(),
-      department: editDraft.department.trim(),
-      role: editDraft.role.trim(),
-    });
-    setSavingId(null);
-    if (updated) {
-      setEditingId(null);
+  function toggleSelectAll() {
+    if (allOnPageSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(records.map((r) => r.id));
     }
   }
 
-  async function confirmDelete(id: number) {
+  function toggleRow(id: number) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function handleConfirmDelete(id: number) {
     setDeletingId(id);
-    const deleted = await onDelete(id);
+    const ok = await onDelete(id);
     setDeletingId(null);
-    if (deleted) {
-      setConfirmDeleteId(null);
+    if (ok) setConfirmDeleteId(null);
+  }
+
+  async function handleBulkApplyStatus() {
+    if (selectedIds.length === 0 || isBulkBusy) return;
+    setIsBulkBusy(true);
+    const ok = await onBulkStatus(selectedIds, bulkStatusTarget);
+    setIsBulkBusy(false);
+    if (ok) setSelectedIds([]);
+  }
+
+  async function handleBulkDeleteConfirm() {
+    if (selectedIds.length === 0 || isBulkBusy) return;
+    setIsBulkBusy(true);
+    const ok = await onBulkDelete(selectedIds);
+    setIsBulkBusy(false);
+    if (ok) {
+      setSelectedIds([]);
+      setConfirmBulkDelete(false);
     }
   }
 
-  const hasFilters = Boolean(searchQuery.trim() || departmentFilter);
+  function renderSortIcon(field: SortField) {
+    if (sortBy !== field) {
+      return <ArrowUpDown className="h-3.5 w-3.5 opacity-40" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3.5 w-3.5 text-teal-400" />
+    ) : (
+      <ArrowDown className="h-3.5 w-3.5 text-teal-400" />
+    );
+  }
+
+  const hasFilters = Boolean(
+    searchQuery.trim() || departmentFilter || statusFilter || typeFilter
+  );
+
+  const startRow =
+    pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.limit + 1;
+  const endRow = Math.min(pagination.total, pagination.page * pagination.limit);
 
   return (
-    <section
-      aria-labelledby="records-table-heading"
-      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
-    >
-      <div className="flex flex-col gap-3 border-b border-slate-200 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+    <div className="space-y-4">
+      {/* Header & Quick Actions */}
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h2
-            id="records-table-heading"
-            className="text-base font-semibold text-slate-900"
-          >
-            Directory Records
+          <h2 className="font-display text-xl font-bold text-ink sm:text-2xl">
+            People Directory
           </h2>
-          <p className="text-xs text-slate-500">
-            Showing {filteredRecords.length} of {records.length} total records
+          <p className="text-sm text-inkSecondary">
+            Search, filter, bulk-manage, and inspect all MySQL records.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64 sm:flex-none">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search name, email, role..."
-              aria-label="Search records"
-              className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
-
-          <select
-            value={departmentFilter}
-            onChange={(e) => onDepartmentFilterChange(e.target.value)}
-            aria-label="Filter by department"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-          >
-            <option value="">All Departments</option>
-            {departments.map((dept) => (
-              <option key={dept} value={dept}>
-                {dept}
-              </option>
-            ))}
-          </select>
-
-          {hasFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                onSearchChange("");
-                onDepartmentFilterChange("");
-              }}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
-            >
-              Clear
-            </button>
-          )}
-
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onRefresh}
-            disabled={isLoading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            onClick={onOpenImportCsv}
+            className="btn-secondary py-2 text-xs"
           >
-            <RefreshCw
-              className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`}
-            />
-            <span className="hidden sm:inline">Refresh</span>
+            <Upload className="h-3.5 w-3.5" />
+            Import CSV
+          </button>
+          <button
+            type="button"
+            onClick={onExportCsv}
+            className="btn-secondary py-2 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            className="btn-primary py-2 text-xs"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Person
           </button>
         </div>
       </div>
 
-      {isLoading && records.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-3 py-16 text-slate-500">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-          <p className="text-sm font-medium">Loading records from MySQL...</p>
-        </div>
-      ) : filteredRecords.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 px-4 py-16 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-            <Users className="h-6 w-6" />
+      {/* Filters & View Switcher */}
+      <section className="surface-card p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="grid flex-1 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-inkMuted" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder="Search name, email, role, #ID..."
+                aria-label="Search records"
+                className="input-base w-full py-2 pl-9 text-xs"
+              />
+            </div>
+
+            <select
+              value={departmentFilter}
+              onChange={(e) => onDepartmentFilterChange(e.target.value)}
+              aria-label="Filter by department"
+              className="input-base py-2 text-xs"
+            >
+              <option value="">All Departments</option>
+              {departments.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => onStatusFilterChange(e.target.value)}
+              aria-label="Filter by status"
+              className="input-base py-2 text-xs"
+            >
+              <option value="">All Statuses</option>
+              {RECORD_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  {status}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={typeFilter}
+              onChange={(e) => onTypeFilterChange(e.target.value)}
+              aria-label="Filter by category"
+              className="input-base py-2 text-xs"
+            >
+              <option value="">All Categories</option>
+              {RECORD_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
           </div>
-          <p className="text-sm font-semibold text-slate-800">
-            {records.length === 0
-              ? "No records in database yet"
-              : "No records match your filters"}
-          </p>
-          <p className="max-w-sm text-xs text-slate-500">
-            {records.length === 0
-              ? "Use the form above to add your first student or employee record."
-              : "Try adjusting your search query or department filter."}
-          </p>
-        </div>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500">
-              <tr>
-                <th scope="col" className="px-5 py-3.5">
-                  ID
-                </th>
-                <th scope="col" className="px-5 py-3.5">
-                  Full Name
-                </th>
-                <th scope="col" className="px-5 py-3.5">
-                  Email
-                </th>
-                <th scope="col" className="px-5 py-3.5">
-                  Department
-                </th>
-                <th scope="col" className="px-5 py-3.5">
-                  Role
-                </th>
-                <th scope="col" className="px-5 py-3.5">
-                  Created
-                </th>
-                <th scope="col" className="px-5 py-3.5 text-right">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
-              {filteredRecords.map((record) => {
-                const isEditing = editingId === record.id;
-                const isSaving = savingId === record.id;
-                const isConfirmingDelete = confirmDeleteId === record.id;
-                const isDeleting = deletingId === record.id;
 
-                return (
-                  <tr
-                    key={record.id}
-                    className={`transition ${
-                      isEditing
-                        ? "bg-indigo-50/40"
-                        : isConfirmingDelete
-                        ? "bg-rose-50/40"
-                        : "hover:bg-slate-50/70"
-                    }`}
+          <div className="flex flex-wrap items-center justify-between gap-2 lg:justify-end">
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSearchChange("");
+                  onDepartmentFilterChange("");
+                  onStatusFilterChange("");
+                  onTypeFilterChange("");
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-400 transition hover:bg-amber-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+                Reset
+              </button>
+            )}
+
+            <div className="inline-flex rounded-xl border border-[var(--border-strong)] bg-canvas p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode("table")}
+                aria-label="Table view"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  viewMode === "table"
+                    ? "bg-elevated text-ink shadow-sm"
+                    : "text-inkSecondary hover:text-ink"
+                }`}
+              >
+                <Table2 className="h-3.5 w-3.5" />
+                Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("grid")}
+                aria-label="Grid view"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  viewMode === "grid"
+                    ? "bg-elevated text-ink shadow-sm"
+                    : "text-inkSecondary hover:text-ink"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Cards
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isLoading}
+              className="btn-secondary py-2 text-xs"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {/* Bulk Actions Bar */}
+        {selectedIds.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-2.5">
+            <div className="flex items-center gap-3 text-xs">
+              <span className="font-mono font-bold text-teal-300">
+                {selectedIds.length} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-inkSecondary underline hover:text-ink"
+              >
+                Clear selection
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={bulkStatusTarget}
+                onChange={(e) =>
+                  setBulkStatusTarget(e.target.value as RecordStatus)
+                }
+                aria-label="Bulk target status"
+                disabled={isBulkBusy}
+                className="input-base py-1.5 text-xs"
+              >
+                {RECORD_STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    Set {status}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleBulkApplyStatus()}
+                disabled={isBulkBusy}
+                className="btn-primary py-1.5 text-xs"
+              >
+                {isBulkBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                Apply
+              </button>
+
+              {confirmBulkDelete ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkDeleteConfirm()}
+                    disabled={isBulkBusy}
+                    className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-400"
                   >
-                    <td className="whitespace-nowrap px-5 py-3.5 font-mono text-xs text-slate-500">
-                      #{record.id}
-                    </td>
+                    Confirm Delete ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(false)}
+                    disabled={isBulkBusy}
+                    className="btn-secondary py-1.5 text-xs"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  disabled={isBulkBusy}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Selected
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
 
-                    <td className="px-5 py-3.5 font-medium text-slate-900">
-                      {isEditing ? (
+      {/* Main Data Surface */}
+      <section className="surface-card overflow-hidden">
+        {isLoading && records.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-20 text-inkSecondary">
+            <Loader2 className="h-8 w-8 animate-spin text-teal-400" />
+            <p className="text-sm font-medium">
+              Querying MySQL directory...
+            </p>
+          </div>
+        ) : records.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-4 py-20 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-strong)] bg-elevated text-inkMuted">
+              <Users className="h-6 w-6" />
+            </div>
+            <p className="font-display text-base font-semibold text-ink">
+              {hasFilters
+                ? "No records match your active filters"
+                : "Your directory is empty"}
+            </p>
+            <p className="max-w-sm text-xs text-inkSecondary">
+              {hasFilters
+                ? "Try clearing one or more filters, or broaden your search query."
+                : "Add your first person or import a CSV batch to get started."}
+            </p>
+            <div className="mt-1 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenCreate}
+                className="btn-primary py-2 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Person
+              </button>
+            </div>
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
+            {records.map((record) => {
+              const isSelected = selectedIds.includes(record.id);
+              return (
+                <div
+                  key={record.id}
+                  className={`elevated-card flex flex-col justify-between p-4 transition hover:border-teal-500/40 ${
+                    isSelected ? "border-teal-500/60 ring-1 ring-teal-500/30" : ""
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-3">
                         <input
-                          type="text"
-                          aria-label="Edit full name"
-                          maxLength={150}
-                          value={editDraft.full_name}
-                          onChange={(e) =>
-                            setEditDraft((prev) => ({
-                              ...prev,
-                              full_name: e.target.value,
-                            }))
-                          }
-                          disabled={isSaving}
-                          className="w-full min-w-[140px] rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleRow(record.id)}
+                          aria-label={`Select ${record.full_name}`}
+                          className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
                         />
-                      ) : (
-                        record.full_name
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl border font-display text-xs font-bold ${getAvatarTone(
+                            record.full_name
+                          )}`}
+                        >
+                          {getInitials(record.full_name)}
+                        </div>
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => onInspectRecord(record)}
+                            className="truncate text-left font-display text-sm font-bold text-ink hover:text-teal-400"
+                          >
+                            {record.full_name}
+                          </button>
+                          <p className="truncate text-xs text-inkSecondary">
+                            {record.role}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] text-inkMuted">
+                        #{record.id}
+                      </span>
+                    </div>
+
+                    <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                      <StatusBadge status={record.status} />
+                      <TypeBadge type={record.record_type} />
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-canvas/60 px-2 py-0.5 text-[11px] text-inkSecondary">
+                        {record.department}
+                      </span>
+                    </div>
+
+                    <div className="mt-3.5 space-y-1.5 text-xs text-inkSecondary">
+                      <p className="flex items-center gap-2 truncate">
+                        <Mail className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                        <span className="truncate">{record.email}</span>
+                      </p>
+                      {record.location && (
+                        <p className="flex items-center gap-2 truncate">
+                          <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          <span className="truncate">{record.location}</span>
+                        </p>
                       )}
-                    </td>
+                    </div>
+                  </div>
 
-                    <td className="px-5 py-3.5 text-slate-600">
-                      {isEditing ? (
-                        <input
-                          type="email"
-                          aria-label="Edit email"
-                          maxLength={150}
-                          value={editDraft.email}
-                          onChange={(e) =>
-                            setEditDraft((prev) => ({
-                              ...prev,
-                              email: e.target.value,
-                            }))
-                          }
-                          disabled={isSaving}
-                          className="w-full min-w-[180px] rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-                        />
-                      ) : (
-                        record.email
-                      )}
-                    </td>
+                  <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+                    <span className="font-mono text-[11px] text-inkMuted">
+                      {formatShortDate(record.created_at)}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onInspectRecord(record)}
+                        className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-medium text-inkSecondary transition hover:border-teal-500/40 hover:text-ink"
+                      >
+                        Inspect
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenEdit(record)}
+                        className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-medium text-inkSecondary transition hover:border-teal-500/40 hover:text-teal-400"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-[var(--border-subtle)] text-left text-sm">
+              <thead className="bg-elevated/60 font-mono text-[11px] uppercase tracking-wider text-inkSecondary">
+                <tr>
+                  <th scope="col" className="w-10 px-4 py-3.5">
+                    <input
+                      type="checkbox"
+                      checked={allOnPageSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Select all records on this page"
+                      className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
+                    />
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("id")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      ID {renderSortIcon("id")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("full_name")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Person {renderSortIcon("full_name")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("department")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Department &amp; Role {renderSortIcon("department")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("record_type")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Category {renderSortIcon("record_type")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("status")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Status {renderSortIcon("status")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => onSortChange("created_at")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Joined {renderSortIcon("created_at")}
+                    </button>
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {records.map((record) => {
+                  const isSelected = selectedIds.includes(record.id);
+                  const isConfirming = confirmDeleteId === record.id;
+                  const isDeleting = deletingId === record.id;
 
-                    <td className="px-5 py-3.5">
-                      {isEditing ? (
+                  return (
+                    <tr
+                      key={record.id}
+                      className={`transition ${
+                        isConfirming
+                          ? "bg-rose-500/10"
+                          : isSelected
+                          ? "bg-teal-500/10"
+                          : "hover:bg-elevated/50"
+                      }`}
+                    >
+                      <td className="px-4 py-3.5">
                         <input
-                          type="text"
-                          aria-label="Edit department"
-                          maxLength={100}
-                          value={editDraft.department}
-                          onChange={(e) =>
-                            setEditDraft((prev) => ({
-                              ...prev,
-                              department: e.target.value,
-                            }))
-                          }
-                          disabled={isSaving}
-                          className="w-full min-w-[130px] rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleRow(record.id)}
+                          aria-label={`Select ${record.full_name}`}
+                          className="h-4 w-4 rounded border-[var(--border-strong)] bg-canvas accent-teal-500"
                         />
-                      ) : (
-                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 font-mono text-xs text-inkMuted">
+                        #{record.id}
+                      </td>
+
+                      <td className="px-4 py-3.5">
+                        <button
+                          type="button"
+                          onClick={() => onInspectRecord(record)}
+                          className="group flex items-center gap-3 text-left"
+                        >
+                          <div
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border font-display text-xs font-bold ${getAvatarTone(
+                              record.full_name
+                            )}`}
+                          >
+                            {getInitials(record.full_name)}
+                          </div>
+                          <div>
+                            <p className="font-semibold text-ink transition group-hover:text-teal-400">
+                              {record.full_name}
+                            </p>
+                            <p className="text-xs text-inkSecondary">
+                              {record.email}
+                            </p>
+                          </div>
+                        </button>
+                      </td>
+
+                      <td className="px-4 py-3.5">
+                        <p className="font-medium text-ink">
                           {record.department}
-                        </span>
-                      )}
-                    </td>
+                        </p>
+                        <p className="text-xs text-inkSecondary">
+                          {record.role}
+                        </p>
+                      </td>
 
-                    <td className="px-5 py-3.5 text-slate-700">
-                      {isEditing ? (
-                        <input
-                          type="text"
-                          aria-label="Edit role"
-                          maxLength={100}
-                          value={editDraft.role}
-                          onChange={(e) =>
-                            setEditDraft((prev) => ({
-                              ...prev,
-                              role: e.target.value,
-                            }))
-                          }
-                          disabled={isSaving}
-                          className="w-full min-w-[130px] rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-                        />
-                      ) : (
-                        record.role
-                      )}
-                    </td>
+                      <td className="whitespace-nowrap px-4 py-3.5">
+                        <TypeBadge type={record.record_type} />
+                      </td>
 
-                    <td className="whitespace-nowrap px-5 py-3.5 text-xs text-slate-500">
-                      {formatDate(record.created_at)}
-                    </td>
+                      <td className="whitespace-nowrap px-4 py-3.5">
+                        <StatusBadge status={record.status} />
+                      </td>
 
-                    <td className="whitespace-nowrap px-5 py-3.5 text-right">
-                      {isEditing ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => saveEdit(record.id)}
-                            disabled={isSaving}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
-                          >
-                            {isSaving ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={cancelEdit}
-                            disabled={isSaving}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            Cancel
-                          </button>
-                        </div>
-                      ) : isConfirmingDelete ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <span className="mr-1 text-xs font-medium text-rose-700">
-                            Delete?
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => confirmDelete(record.id)}
-                            disabled={isDeleting}
-                            className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-60"
-                          >
-                            {isDeleting ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Check className="h-3.5 w-3.5" />
-                            )}
-                            Confirm
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            disabled={isDeleting}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(record)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(null);
-                              setConfirmDeleteId(record.id);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:border-rose-300 hover:bg-rose-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Delete
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      <td className="whitespace-nowrap px-4 py-3.5 font-mono text-xs text-inkSecondary">
+                        {formatShortDate(record.created_at)}
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                        {isConfirming ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmDelete(record.id)}
+                              disabled={isDeleting}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-rose-400 disabled:opacity-60"
+                            >
+                              {isDeleting && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={isDeleting}
+                              className="btn-secondary px-2.5 py-1 text-xs"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onInspectRecord(record)}
+                              title="Inspect profile"
+                              aria-label={`Inspect ${record.full_name}`}
+                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-inkSecondary transition hover:border-teal-500/40 hover:text-teal-400"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenEdit(record)}
+                              title="Edit record"
+                              aria-label={`Edit ${record.full_name}`}
+                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-inkSecondary transition hover:border-amber-500/40 hover:text-amber-400"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(record.id)}
+                              title="Delete record"
+                              aria-label={`Delete ${record.full_name}`}
+                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-rose-400 transition hover:border-rose-500/40 hover:bg-rose-500/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Server-side Pagination Footer */}
+        <div className="flex flex-col items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-elevated/30 px-5 py-3.5 text-xs text-inkSecondary sm:flex-row">
+          <div className="flex items-center gap-3 font-mono">
+            <span>
+              Showing {startRow}–{endRow} of {pagination.total}
+            </span>
+            <select
+              value={pagination.limit}
+              onChange={(e) => onLimitChange(Number(e.target.value))}
+              aria-label="Rows per page"
+              className="input-base py-1 pl-2.5 pr-6 text-xs"
+            >
+              {[10, 25, 50, 100].map((size) => (
+                <option key={size} value={size}>
+                  {size} / page
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2 font-mono">
+            <button
+              type="button"
+              disabled={pagination.page <= 1 || isLoading}
+              onClick={() => onPageChange(pagination.page - 1)}
+              className="btn-secondary px-2.5 py-1.5 text-xs"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Prev
+            </button>
+            <span className="px-2 text-ink">
+              Page {pagination.page} / {pagination.totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={pagination.page >= pagination.totalPages || isLoading}
+              onClick={() => onPageChange(pagination.page + 1)}
+              className="btn-secondary px-2.5 py-1.5 text-xs"
+            >
+              Next
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
-      )}
-    </section>
+      </section>
+    </div>
   );
 }

@@ -29,10 +29,10 @@ export default function ToastContainer({
       {toasts.map((toast) => {
         const styles =
           toast.type === "success"
-            ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+            ? "border-emerald-500/35 bg-surface/95 text-ink shadow-emerald-500/10"
             : toast.type === "error"
-            ? "border-rose-200 bg-rose-50 text-rose-900"
-            : "border-sky-200 bg-sky-50 text-sky-900";
+            ? "border-rose-500/35 bg-surface/95 text-ink shadow-rose-500/10"
+            : "border-teal-500/35 bg-surface/95 text-ink shadow-teal-500/10";
 
         const Icon =
           toast.type === "success"
@@ -43,16 +43,16 @@ export default function ToastContainer({
 
         const iconColor =
           toast.type === "success"
-            ? "text-emerald-600"
+            ? "text-emerald-400"
             : toast.type === "error"
-            ? "text-rose-600"
-            : "text-sky-600";
+            ? "text-rose-400"
+            : "text-teal-400";
 
         return (
           <div
             key={toast.id}
             role="status"
-            className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-lg transition-all ${styles}`}
+            className={`flex items-start gap-3 rounded-xl border px-4 py-3 shadow-xl backdrop-blur-xl transition-all ${styles}`}
           >
             <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${iconColor}`} />
             <p className="flex-1 text-sm font-medium">{toast.message}</p>
@@ -60,7 +60,7 @@ export default function ToastContainer({
               type="button"
               onClick={() => onDismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="rounded-md p-0.5 opacity-70 transition hover:opacity-100"
+              className="rounded-md p-0.5 text-inkMuted transition hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { RowDataPacket } from "mysql2/promise";
+import { logActivity } from "@/lib/activity";
 import { initDb, verifyPassword } from "@/lib/db";
 import { createAuthResponse } from "@/lib/auth";
 import {
@@ -73,6 +74,13 @@ export async function POST(request: Request) {
     }
 
     clearLoginAttempts(clientKey);
+    await logActivity(pool, {
+      actor: user.username,
+      action: "AUTH_LOGIN",
+      entityType: "auth",
+      entityId: user.id,
+      summary: `Signed in to workspace`,
+    });
     return createAuthResponse({
       id: user.id,
       username: user.username,

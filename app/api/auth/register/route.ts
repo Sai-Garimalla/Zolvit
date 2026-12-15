@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import { logActivity } from "@/lib/activity";
 import { createAuthResponse } from "@/lib/auth";
 import { hashPassword, initDb } from "@/lib/db";
 import {
@@ -68,6 +69,14 @@ export async function POST(request: Request) {
       "INSERT INTO users (username, password) VALUES (?, ?)",
       [username, hashedPassword]
     );
+
+    await logActivity(pool, {
+      actor: username,
+      action: "AUTH_REGISTER",
+      entityType: "auth",
+      entityId: result.insertId,
+      summary: `Registered new workspace account`,
+    });
 
     return createAuthResponse(
       {
